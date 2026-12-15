@@ -7,7 +7,7 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 ## Features
 
 - Headless controller on the official LocalSend protocol core (v2.2) — no LocalSend GUI, TUI, or tray
-- Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images ride the file pipeline, text stays a text message)
+- Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images and video ride the file pipeline, text stays a text message)
 - Incoming transfers are **never** auto-accepted: an Accept/Decline card appears in the panel, and A top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons)
 - Offers follow **Do Not Disturb**: silencing notifications (bar moon or `SUPER+CTRL+comma`) hides the banner at once; a pending offer reappears when you unsilence
 - Live transfer progress, cancel, and error surfacing for both directions
@@ -59,7 +59,7 @@ The controller binary speaks to the daemon's socket directly, which is handy for
 ~/.config/omarchy/plugins/anson.localsend/bin/localsend-controller cancel --transfer <transfer-id>
 ```
 
-Incoming files land in the chosen destination with collision-safe names; incoming clipboard text is copied instead of saved; our clipboard-image sends clean up their temp copy once the transfer ends.
+Incoming files land in the chosen destination with collision-safe names; incoming clipboard text is copied instead of saved; our clipboard-media sends clean up their temp copy once the transfer ends.
 
 ## Port note — syncing with the LocalSend app
 

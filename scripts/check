@@ -20,6 +20,11 @@ if command -v qmllint >/dev/null 2>&1; then
     "$repo_root/LocalSendIcon.qml"
 fi
 
+if command -v qml6 >/dev/null 2>&1; then
+  QT_ASSUME_STDERR_HAS_CONSOLE=1 QT_QPA_PLATFORM=offscreen \
+    qml6 "$repo_root/tests/clipboard-media.qml"
+fi
+
 if command -v omarchy >/dev/null 2>&1; then
   omarchy plugin validate "$repo_root"
 fi

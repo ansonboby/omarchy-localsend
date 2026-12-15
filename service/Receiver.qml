@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "ClipboardMedia.js" as ClipboardMedia
 
 Item {
   id: root
@@ -86,6 +87,7 @@ Item {
   property int _clipboardSeq: 0
   property int _clipboardProbeSeq: 0
   property string _clipboardTempPath: ""
+  property string _clipboardMediaType: ""
   property string _chooserError: ""
 
   // Incoming-offer banner: draws its own Accept/Decline buttons (the omarchy
@@ -302,7 +304,7 @@ Item {
       var state = String(transfer.state || "")
       if (state !== "completed" && state !== "declined" && state !== "cancelled" && state !== "failed") continue
       var files = transfer.files instanceof Array ? transfer.files : []
-      if (String(transfer.direction || "") === "out" && files.length === 1)
+      if (String(transfer.direction || "") === "outgoing" && files.length === 1)
         cleanupOutgoingClipboardTemp(String(files[0].name || ""))
       var entry = {
         id: String(transfer.id),
@@ -441,26 +443,15 @@ Item {
   }
 
   function chooseClipboard() {
-    // Clipboard tile: an image on the Wayland clipboard goes through the
-    // files pipeline as a normal transfer (the receiver accepts like any
-    // file); text without an image keeps the daemon's clipboard-message path.
+    // Clipboard tile: an image or video on the Wayland clipboard goes through
+    // the files pipeline as a normal transfer (the receiver accepts like any
+    // file); text without media keeps the daemon's clipboard-message path.
     _clipboardSeq++
     _clipboardProbeSeq = _clipboardSeq
     if (clipboardTypeProbe.running) clipboardTypeProbe.running = false
     _clipboardTypeOutput = ""
     clipboardTypeProbe.command = ["wl-paste", "--list-types"]
     clipboardTypeProbe.running = true
-  }
-
-  // Ordered preference: PNG re-encodes nothing lossy; anything else keeps
-  // its bytes as-is, so screenshots and photo copies arrive unmodified.
-  function bestClipboardImageType(types) {
-    var preferred = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"]
-    for (var p = 0; p < preferred.length; p++)
-      if (types.indexOf(preferred[p]) !== -1) return preferred[p]
-    for (var i = 0; i < types.length; i++)
-      if (String(types[i]).indexOf("image/") === 0) return String(types[i])
-    return ""
   }
 
   function clipboardFallback() {
@@ -509,36 +500,33 @@ Item {
     payloadLabel = ""
   }
 
-  function clipboardExt(type) {
-    var sub = String(type).slice(String(type).indexOf("/") + 1)
-    var map = { png: "png", jpeg: "jpg", webp: "webp", gif: "gif", bmp: "bmp" }
-    return map[sub] || (sub === "" ? "png" : sub)
-  }
-
   // Image bytes > the 8 MiB cap are refused instead of silently degrading a
-  // transfer; a real screenshot or clipboard photo is far below this.
+  // transfer; a real screenshot or clipboard photo is far below this. Video
+  // has no such cap: a real clip is far above it and the daemon streams the
+  // temp file rather than holding it in memory.
   readonly property int clipboardImageMaxBytes: 8 * 1024 * 1024
   readonly property string clipboardTempDir: "/tmp/omarchy-localsend"
 
-  function applyClipboardImage(exitCode) {
+  function applyClipboardMedia(exitCode) {
     if (_clipboardProbeSeq !== _clipboardSeq) return
     if (exitCode !== 0) {
       clipboardFallback()
       return
     }
-    var type = bestClipboardImageType(String(_clipboardTypeOutput || "").split("\n"))
+    var type = ClipboardMedia.bestMediaType(String(_clipboardTypeOutput || "").split("\n"))
     if (type === "") {
       clipboardFallback()
       return
     }
-    var path = clipboardTempDir + "/clip-" + Date.now() + "." + clipboardExt(type)
+    var path = clipboardTempDir + "/clip-" + Date.now() + "." + ClipboardMedia.extensionFor(type)
     _clipboardTempPath = path
-    clipboardImageGrabProcess.command = [
+    _clipboardMediaType = type
+    clipboardMediaGrabProcess.command = [
       "bash", "-c",
       "mkdir -p \"$1\" && wl-paste --type \"$2\" > \"$3\" && stat -c %s \"$3\"",
-      "grab-clipboard-image", clipboardTempDir, type, path
+      "grab-clipboard-media", clipboardTempDir, type, path
     ]
-    clipboardImageGrabProcess.running = true
+    clipboardMediaGrabProcess.running = true
   }
 
   function finishClipboardGrab(exitCode) {
@@ -548,7 +536,8 @@ Item {
       clipboardFallback()
       return
     }
-    if (size > clipboardImageMaxBytes) {
+    var video = ClipboardMedia.isVideo(_clipboardMediaType)
+    if (!video && size > clipboardImageMaxBytes) {
       clipboardCleanupProcess.command = ["rm", "-f", _clipboardTempPath]
       clipboardCleanupProcess.running = true
       lastError = "Clipboard image is " + formatBytes(size) + " — over the " + formatBytes(clipboardImageMaxBytes) + " limit"
@@ -558,7 +547,7 @@ Item {
     }
     payloadKind = "files"
     selectedPaths = [_clipboardTempPath]
-    payloadLabel = "Clipboard image (" + formatBytes(size) + ")"
+    payloadLabel = (video ? "Clipboard video (" : "Clipboard image (") + formatBytes(size) + ")"
     actionStatus = "Choose a nearby device"
     actionStatusTimer.restart()
   }
@@ -773,7 +762,7 @@ Item {
   }
 
   // Wayland clipboard probe for the Clipboard tile; feeding exit dispatch
-  // through applyClipboardImage. The generation guards stop a *stale* probe
+  // through applyClipboardMedia. The generation guards stop a *stale* probe
   // (the tile pressed again, or the user picked a file meanwhile) from
   // overwriting a newer payload.
   Process {
@@ -785,11 +774,11 @@ Item {
       waitForEnd: true
       onStreamFinished: root._clipboardTypeOutput = text
     }
-    onExited: function(exitCode) { root.applyClipboardImage(exitCode) }
+    onExited: function(exitCode) { root.applyClipboardMedia(exitCode) }
   }
 
   Process {
-    id: clipboardImageGrabProcess
+    id: clipboardMediaGrabProcess
     command: []
     running: false
     stdout: StdioCollector {
