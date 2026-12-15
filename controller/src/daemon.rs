@@ -12,13 +12,14 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use localsend::discovery::{
-    ChannelStatus, DeviceChannel, DeviceIdentity, DiscoveredDevice, DiscoveryConfig,
-    DiscoveryEvent, DiscoveryHandle, HttpChannel, StatefulDevice, DEFAULT_DISCOVERY_TIMEOUT,
+    DeviceChannel, DeviceIdentity, DiscoveredDevice, DiscoveryConfig, DiscoveryEvent,
+    DiscoveryHandle, HttpChannel, Outbound, StatefulDevice, DEFAULT_DISCOVERY_TIMEOUT,
 };
 use localsend::http::client::{ClientError, LsHttpClientV2};
 use localsend::http::dto_v2::{PrepareUploadRequestDtoV2, RegisterDtoV2};
 use localsend::http::server::common::save::FileUploadTarget;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2, SessionEndReasonV2};
+use localsend::http::server::web::WebConfig;
 use localsend::http::server::{start_with_port, ServerConfigV2, ServerHandle};
 use localsend::model::discovery::{DeviceType, ProtocolType, PROTOCOL_VERSION_V2};
 use localsend::model::transfer::FileDto;
@@ -233,7 +234,7 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
                 verify_checksums: true,
                 event_tx: server_tx,
             }),
-            None,
+            WebConfig::default(),
             server_stop_rx,
         )
         .await
@@ -687,11 +688,11 @@ impl Controller {
                 session_id,
                 ip,
                 info,
-                cert_fingerprint,
+                sender_fingerprint,
                 files,
                 decision_tx,
             } => {
-                let Some(fingerprint) = cert_fingerprint else {
+                let Some(fingerprint) = sender_fingerprint else {
                     let _ = decision_tx.send(PrepareUploadDecisionV2::Decline);
                     self.set_error(
                         "unverified_sender",
@@ -1023,7 +1024,7 @@ impl Controller {
         };
         let discovery = self.discovery.clone();
         tokio::spawn(async move {
-            discovery.add_device(device).await;
+            discovery.observe_inbound(device).await;
         });
     }
 
@@ -2073,7 +2074,7 @@ fn device_online(device: &StatefulDevice) -> bool {
     let channel_available = device
         .channels
         .values()
-        .any(|status| *status == ChannelStatus::Available);
+        .any(|state| !matches!(state.outbound, Outbound::Failed(_)));
     let recently_seen = device.logs.last().is_some_and(|log| {
         SystemTime::now()
             .duration_since(log.timestamp)

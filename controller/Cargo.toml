@@ -11,7 +11,7 @@ dirs = "6.0"
 futures-util = "0.3"
 gethostname = "1.0"
 libc = "0.2"
-localsend = { git = "https://github.com/localsend/localsend.git", rev = "af0416be50770a97760f7070684bc667b759a15c", default-features = false, features = ["discovery"] }
+localsend = { git = "https://github.com/localsend/localsend.git", rev = "c9c3e3fc01fbf96a835838b067a30f51787344bc", default-features = false, features = ["discovery"] }
 mime_guess = "2.0"
 pem = "4.0"
 rcgen = "0.14"
