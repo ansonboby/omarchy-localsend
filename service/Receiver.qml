@@ -501,10 +501,11 @@ Item {
   }
 
   // Image bytes > the 8 MiB cap are refused instead of silently degrading a
-  // transfer; a real screenshot or clipboard photo is far below this. Video
-  // has no such cap: a real clip is far above it and the daemon streams the
-  // temp file rather than holding it in memory.
+  // transfer; a real screenshot or clipboard photo is far below this. Video is
+  // streamed from disk rather than held in memory, so its cap is only a
+  // disk-fill guard, far above any real clip.
   readonly property int clipboardImageMaxBytes: 8 * 1024 * 1024
+  readonly property real clipboardVideoMaxBytes: 2147483648
   readonly property string clipboardTempDir: "/tmp/omarchy-localsend"
 
   function applyClipboardMedia(exitCode) {
@@ -521,10 +522,13 @@ Item {
     var path = clipboardTempDir + "/clip-" + Date.now() + "." + ClipboardMedia.extensionFor(type)
     _clipboardTempPath = path
     _clipboardMediaType = type
+    // Bound the write itself (limit + 1 byte) so an oversized payload can
+    // never fill the disk before the size check in finishClipboardGrab.
+    var limit = ClipboardMedia.isVideo(type) ? clipboardVideoMaxBytes : clipboardImageMaxBytes
     clipboardMediaGrabProcess.command = [
       "bash", "-c",
-      "mkdir -p \"$1\" && wl-paste --type \"$2\" > \"$3\" && stat -c %s \"$3\"",
-      "grab-clipboard-media", clipboardTempDir, type, path
+      "set -o pipefail; mkdir -p \"$1\" && wl-paste --type \"$2\" | head -c \"$4\" > \"$3\" && stat -c %s \"$3\"",
+      "grab-clipboard-media", clipboardTempDir, type, path, String(Math.floor(limit) + 1)
     ]
     clipboardMediaGrabProcess.running = true
   }
@@ -537,10 +541,11 @@ Item {
       return
     }
     var video = ClipboardMedia.isVideo(_clipboardMediaType)
-    if (!video && size > clipboardImageMaxBytes) {
+    var limit = video ? clipboardVideoMaxBytes : clipboardImageMaxBytes
+    if (size > limit) {
       clipboardCleanupProcess.command = ["rm", "-f", _clipboardTempPath]
       clipboardCleanupProcess.running = true
-      lastError = "Clipboard image is " + formatBytes(size) + " — over the " + formatBytes(clipboardImageMaxBytes) + " limit"
+      lastError = "Clipboard " + (video ? "video" : "image") + " is " + formatBytes(size) + " — over the " + formatBytes(limit) + " limit"
       actionStatus = ""
       actionStatusTimer.restart()
       return

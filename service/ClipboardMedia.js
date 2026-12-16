@@ -25,10 +25,14 @@ function isVideo(type) {
 }
 
 function extensionFor(type) {
-  var sub = String(type).slice(String(type).indexOf("/") + 1)
+  var sub = String(type).slice(String(type).indexOf("/") + 1).toLowerCase().split(";")[0]
   var map = {
     png: "png", jpeg: "jpg", webp: "webp", gif: "gif", bmp: "bmp",
     mp4: "mp4", webm: "webm", quicktime: "mov", "x-matroska": "mkv", ogg: "ogv"
   }
-  return map[sub] || (sub === "" ? "bin" : sub)
+  if (map[sub]) return map[sub]
+  // The subtype comes from whoever owns the clipboard: keep it to a plain
+  // filename suffix, never a path fragment.
+  var safe = sub.replace(/[^a-z0-9-]+/g, "").slice(0, 12)
+  return safe === "" ? "bin" : safe
 }
