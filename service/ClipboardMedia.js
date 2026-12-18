@@ -20,6 +20,27 @@ function bestMediaType(types) {
   return ""
 }
 
+// text/uri-list from a file manager: one URI per line, comments start with #.
+// Only local file:// URIs become paths; anything else is dropped.
+function localFilesFromUriList(text) {
+  var lines = String(text || "").replace(/\r/g, "").split("\n")
+  var files = []
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (line === "" || line.charAt(0) === "#") continue
+    if (line.indexOf("file://") !== 0) continue
+    var path = line.slice("file://".length)
+    if (path.charAt(0) !== "/") continue
+    try {
+      path = decodeURIComponent(path)
+    } catch (e) {
+      continue
+    }
+    files.push(path)
+  }
+  return files
+}
+
 function isVideo(type) {
   return String(type).indexOf("video/") === 0
 }

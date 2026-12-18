@@ -22,6 +22,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property bool payloadReady: localsend && localsend.payloadKind !== ""
+  readonly property int actionTileCount: localsend && String(localsend.lastDeviceAlias || "") !== "" ? 4 : 3
   readonly property var nearbyDevices: {
     var list = []
     if (!localsend || !(localsend.devices instanceof Array)) return list
@@ -357,6 +358,48 @@ Panel {
                     onClicked: if (root.localsend && root.localsend.incoming) root.localsend.acceptRequest(root.localsend.incoming.id)
                   }
                 }
+
+                CursorSurface {
+                  id: trustToggle
+
+                  readonly property string fingerprint: root.localsend && root.localsend.incoming && root.localsend.incoming.sender
+                    ? String(root.localsend.incoming.sender.fingerprint || "")
+                    : ""
+                  readonly property bool trusted: root.localsend ? root.localsend.isTrusted(fingerprint) : false
+
+                  width: parent.width
+                  implicitHeight: Style.space(24)
+                  foreground: root.foreground
+
+                  RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    spacing: Style.space(6)
+
+                    Text {
+                      text: trustToggle.trusted ? "󰄯" : "󰄰"
+                      color: trustToggle.trusted ? root.foreground : root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: "Always accept from this device"
+                      color: trustToggle.trusted ? root.foreground : root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                    }
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.localsend) root.localsend.setTrusted(trustToggle.fingerprint, !trustToggle.trusted)
+                  }
+                }
               }
             }
           }
@@ -380,7 +423,7 @@ Panel {
               spacing: Style.space(7)
 
               ActionTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: (parent.width - parent.spacing * (root.actionTileCount - 1)) / root.actionTileCount
                 iconText: "󰈔"
                 label: "Files"
                 enabled: root.localsend && root.localsend.ready && !root.localsend.choosing
@@ -389,7 +432,7 @@ Panel {
               }
 
               ActionTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: (parent.width - parent.spacing * (root.actionTileCount - 1)) / root.actionTileCount
                 iconText: "󰉋"
                 label: "Folder"
                 enabled: root.localsend && root.localsend.ready && !root.localsend.choosing
@@ -398,12 +441,21 @@ Panel {
               }
 
               ActionTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: (parent.width - parent.spacing * (root.actionTileCount - 1)) / root.actionTileCount
                 iconText: "󰅇"
                 label: "Clipboard"
                 enabled: root.localsend && root.localsend.ready
                 selected: root.localsend && root.localsend.payloadKind === "clipboard"
                 onClicked: if (root.localsend) root.localsend.chooseClipboard()
+              }
+
+              ActionTile {
+                visible: root.actionTileCount === 4
+                width: (parent.width - parent.spacing * (root.actionTileCount - 1)) / root.actionTileCount
+                iconText: "󰒊"
+                label: "Send again"
+                enabled: root.localsend && root.localsend.ready && root.payloadReady
+                onClicked: if (root.localsend) root.localsend.sendClipboardToLastDevice()
               }
             }
 

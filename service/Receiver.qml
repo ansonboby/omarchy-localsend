@@ -26,6 +26,14 @@ Item {
   // Finished transfers mirrored from snapshots and persisted to disk, so
   // history survives daemon and shell restarts.
   property var history: []
+  // Last device a transfer was successfully sent to, for the "Send again" tile.
+  property var lastDevice: null
+  readonly property string lastDeviceAlias: lastDevice ? String(lastDevice.alias || "") : ""
+  // Opt-in auto-accept for known devices; persisted outside shell.json because
+  // that config is read-only for plugins.
+  property var trustedFingerprints: []
+  readonly property string trustedStatePath: home + "/.local/state/omarchy/localsend-trusted.json"
+  property string _autoAcceptedOfferId: ""
 
   // --- launch settings ------------------------------------------------------
   // Settings live inline in ~/.config/omarchy/shell.json under this plugin's
@@ -84,6 +92,7 @@ Item {
   property string _chooserMode: ""
   property string _chooserOutput: ""
   property string _clipboardTypeOutput: ""
+  property bool _clipboardUriListProbe: false
   property int _clipboardSeq: 0
   property int _clipboardProbeSeq: 0
   property string _clipboardTempPath: ""
@@ -292,7 +301,20 @@ Item {
     ready = String(snapshot.daemon.status || "") === "running"
     phase = ready ? "running" : String(snapshot.daemon.status || "unavailable")
     if (snapshot.error && snapshot.error.message) lastError = concise(snapshot.error.message)
+    maybeAutoAccept()
     rememberFinished(snapshot.transfers)
+  }
+
+  function maybeAutoAccept() {
+    var offer = incoming
+    if (!offer || !offer.id || !offer.sender) return
+    var id = String(offer.id)
+    // One accept per offer id: snapshots poll every 450ms and would otherwise
+    // re-send accept (or flicker) until the daemon drops the pending offer.
+    if (id === _autoAcceptedOfferId) return
+    if (!isTrusted(offer.sender.fingerprint)) return
+    _autoAcceptedOfferId = id
+    acceptRequest(id)
   }
 
   function rememberFinished(list) {
@@ -328,6 +350,13 @@ Item {
         break
       }
       if (replaced) continue
+      // Only a newly observed success updates the send-again target; re-seeing
+      // old history entries must not clobber it with a stale device.
+      if (state === "completed" && entry.direction === "out" && transfer.peer) {
+        var peerFingerprint = String(transfer.peer.fingerprint || "")
+        if (peerFingerprint !== "")
+          lastDevice = { fingerprint: peerFingerprint, alias: String(transfer.peer.alias || "") }
+      }
       current.unshift(entry)
     }
     if (current.length > 24) current = current.slice(0, 24)
@@ -360,6 +389,56 @@ Item {
   function clearHistory() {
     history = []
     persistHistory()
+  }
+
+  function isFingerprint(value) {
+    return /^[0-9a-f]{64}$/i.test(String(value || ""))
+  }
+
+  function isTrusted(fingerprint) {
+    var value = String(fingerprint || "").toLowerCase()
+    if (value === "") return false
+    var list = Array.isArray(trustedFingerprints) ? trustedFingerprints : []
+    for (var i = 0; i < list.length; i++)
+      if (String(list[i] || "").toLowerCase() === value) return true
+    return false
+  }
+
+  function setTrusted(fingerprint, trusted) {
+    var value = String(fingerprint || "")
+    if (!isFingerprint(value)) return
+    var list = []
+    var current = Array.isArray(trustedFingerprints) ? trustedFingerprints : []
+    for (var i = 0; i < current.length; i++) {
+      var item = String(current[i] || "")
+      if (!isFingerprint(item) || item.toLowerCase() === value.toLowerCase()) continue
+      list.push(item)
+    }
+    if (trusted === true) list.push(value)
+    trustedFingerprints = list
+    persistTrusted()
+  }
+
+  function persistTrusted() {
+    try {
+      trustedFile.setText(JSON.stringify({ version: 1, trusted: trustedFingerprints }, null, 2))
+    } catch (error) {}
+  }
+
+  function loadTrusted(raw) {
+    var data = null
+    try { data = JSON.parse(String(raw || "{}")) } catch (error) { data = null }
+    var out = []
+    var list = data && Number(data.version) === 1 && Array.isArray(data.trusted) ? data.trusted : []
+    for (var i = 0; i < list.length; i++) {
+      var value = String(list[i] || "")
+      if (!isFingerprint(value)) continue
+      var duplicate = false
+      for (var j = 0; j < out.length; j++)
+        if (out[j].toLowerCase() === value.toLowerCase()) duplicate = true
+      if (!duplicate) out.push(value)
+    }
+    trustedFingerprints = out
   }
 
   function loadShellConfig(raw) {
@@ -450,6 +529,7 @@ Item {
     _clipboardProbeSeq = _clipboardSeq
     if (clipboardTypeProbe.running) clipboardTypeProbe.running = false
     _clipboardTypeOutput = ""
+    _clipboardUriListProbe = false
     clipboardTypeProbe.command = ["wl-paste", "--list-types"]
     clipboardTypeProbe.running = true
   }
@@ -514,7 +594,33 @@ Item {
       clipboardFallback()
       return
     }
-    var type = ClipboardMedia.bestMediaType(String(_clipboardTypeOutput || "").split("\n"))
+    if (_clipboardUriListProbe) {
+      _clipboardUriListProbe = false
+      var files = ClipboardMedia.localFilesFromUriList(String(_clipboardTypeOutput || ""))
+      if (files.length > 0) {
+        payloadKind = "files"
+        selectedPaths = files
+        payloadLabel = files.length === 1 ? baseName(files[0]) : files.length + " files selected"
+        actionStatus = "Choose a nearby device"
+        actionStatusTimer.restart()
+        return
+      }
+      clipboardFallback()
+      return
+    }
+    var types = String(_clipboardTypeOutput || "").split("\n")
+    for (var i = 0; i < types.length; i++) {
+      if (types[i].trim() === "text/uri-list") {
+        // File-manager copies: read the URI list itself, then decide whether
+        // it is local files or just a text link.
+        _clipboardUriListProbe = true
+        _clipboardTypeOutput = ""
+        clipboardTypeProbe.command = ["wl-paste", "--type", "text/uri-list"]
+        clipboardTypeProbe.running = true
+        return
+      }
+    }
+    var type = ClipboardMedia.bestMediaType(types)
     if (type === "") {
       clipboardFallback()
       return
@@ -567,6 +673,15 @@ Item {
     var args = ["send-files", "--device", device]
     for (var i = 0; i < selectedPaths.length; i++) args.push("--path", String(selectedPaths[i]))
     queueRpc("send", args, "Transfer requested", true)
+  }
+
+  function sendClipboardToLastDevice() {
+    if (!lastDevice || String(lastDevice.fingerprint || "") === "") return
+    if (payloadKind === "") {
+      chooseClipboard()
+      return
+    }
+    sendToDevice(lastDevice.fingerprint)
   }
 
   function acceptRequest(id) {
@@ -748,6 +863,21 @@ Item {
     printErrors: false
     onLoaded: root.loadHistory(text())
     onLoadFailed: root.history = []
+  }
+
+  FileView {
+    id: trustedFile
+    path: root.trustedStatePath
+    atomicWrites: true
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.loadTrusted(text())
+    onLoadFailed: {
+      root.trustedFingerprints = []
+      // The state directory normally exists (history lives there); create it
+      // so a first-ever toggle can write the file.
+      Quickshell.execDetached(["mkdir", "-p", root.home + "/.local/state/omarchy"])
+    }
   }
 
   Process {

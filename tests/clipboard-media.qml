@@ -24,6 +24,12 @@ Item {
     check("slash only", ClipboardMedia.extensionFor("video/"), "bin")
     check("is video", ClipboardMedia.isVideo("video/webm"), true)
     check("is not video", ClipboardMedia.isVideo("image/png"), false)
+    check("uri list single", JSON.stringify(ClipboardMedia.localFilesFromUriList("file:///home/u/one.txt")), JSON.stringify(["/home/u/one.txt"]))
+    check("uri list multiple", JSON.stringify(ClipboardMedia.localFilesFromUriList("file:///a.txt\r\n\r\nfile:///b.txt\r\n")), JSON.stringify(["/a.txt", "/b.txt"]))
+    check("uri list percent-encoded", JSON.stringify(ClipboardMedia.localFilesFromUriList("file:///home/u/My%20File.txt")), JSON.stringify(["/home/u/My File.txt"]))
+    check("uri list remote ignored", JSON.stringify(ClipboardMedia.localFilesFromUriList("https://example.com/x\nfile:///keep.txt")), JSON.stringify(["/keep.txt"]))
+    check("uri list comment ignored", JSON.stringify(ClipboardMedia.localFilesFromUriList("# comment\nfile:///a.txt")), JSON.stringify(["/a.txt"]))
+    check("uri list empty", JSON.stringify(ClipboardMedia.localFilesFromUriList("")), JSON.stringify([]))
     console.log("clipboard-media: ok")
     Qt.exit(0)
   }

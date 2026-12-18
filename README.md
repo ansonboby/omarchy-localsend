@@ -7,8 +7,9 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 ## Features
 
 - Headless controller on the official LocalSend protocol core (v2.2) — no LocalSend GUI, TUI, or tray
-- Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images and video ride the file pipeline, text stays a text message)
-- Incoming transfers are **never** auto-accepted: an Accept/Decline card appears in the panel, and A top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons)
+- Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images, video, and file-manager copies ride the file pipeline, text stays a text message)
+- Incoming transfers are **never** auto-accepted by default: an Accept/Decline card appears in the panel, and A top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons). Opting in per device with **Always accept from this device** (`~/.local/state/omarchy/localsend-trusted.json`) skips the card for that fingerprint
+- **Send again**: after a successful send, a tile re-sends the current payload to the same device in one click
 - Offers follow **Do Not Disturb**: silencing notifications (bar moon or `SUPER+CTRL+comma`) hides the banner at once; a pending offer reappears when you unsilence
 - Live transfer progress, cancel, and error surfacing for both directions
 - **Persistent history** (last 24 finished transfers in `~/.local/state/omarchy/localsend-history.json`) shown as RECENT TRANSFERS, with one-click clear
