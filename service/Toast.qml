@@ -119,9 +119,12 @@ QtObject {
       var state = String(t.state || "")
       if (state === "completed") {
         var files = t.files instanceof Array ? t.files : []
-        savedPath = files.length > 0 ? String(files[0].destinationPath || "") : ""
-        stage = "saved"
-        savedAt = Date.now()
+        var dest = files.length > 0 ? String(files[0].destinationPath || "") : ""
+        if (dest !== "") savedPath = dest
+        if (stage !== "saved") {
+          stage = "saved"
+          savedAt = Date.now()
+        }
       } else if (state === "failed" || state === "cancelled") {
         reset()
       } else if (state !== "" && state !== "declined") {
@@ -129,6 +132,17 @@ QtObject {
       }
       return
     }
+  }
+
+  function savedFolderLabel() {
+    if (savedPath === "") return "Downloads"
+    var normalized = savedPath.replace(/\/+$/, "")
+    var slash = normalized.lastIndexOf("/")
+    if (slash <= 0) return "Downloads"
+    var parent = normalized.slice(0, slash)
+    var parentSlash = parent.lastIndexOf("/")
+    var name = parentSlash >= 0 ? parent.slice(parentSlash + 1) : parent
+    return name !== "" ? name : "Downloads"
   }
 
   function openSaved() {
@@ -242,7 +256,7 @@ QtObject {
                 text: {
                   if (stack.stage === "accepted") return "✓ Accepted"
                   if (stack.stage === "declined") return "✕ Declined"
-                  if (stack.stage === "saved") return "✓ Saved to Downloads"
+                  if (stack.stage === "saved") return "✓ Saved to " + stack.savedFolderLabel()
                   return toast.request
                     ? String(toast.request.sender && toast.request.sender.alias ? toast.request.sender.alias : "LocalSend")
                     : ""

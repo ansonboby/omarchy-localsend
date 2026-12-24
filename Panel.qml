@@ -937,6 +937,7 @@ Panel {
         font.pixelSize: Style.font.caption
         font.bold: true
         font.letterSpacing: 0.6
+        textFormat: Text.PlainText
       }
     }
   }
@@ -1170,6 +1171,7 @@ Panel {
           font.pixelSize: Style.font.caption
           font.bold: true
           font.letterSpacing: 0.6
+          textFormat: Text.PlainText
         }
 
         PanelActionButton {

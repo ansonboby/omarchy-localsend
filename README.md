@@ -1,6 +1,6 @@
 # LocalSend for Omarchy
 
-Native Omarchy Shell integration for [LocalSend](https://localsend.org/): the device lives in your bar and the LocalSend app stays closed. Enter requests are gated behind explicit **Accept / Decline**, transfers stream with live progress, and history survives restarts.
+Native Omarchy Shell integration for [LocalSend](https://localsend.org/): the device lives in your bar and the LocalSend app stays closed. Incoming requests are gated behind explicit **Accept / Decline**, transfers stream with live progress, and history survives restarts.
 
 Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's identity with settings, alias continuity, and persistent history on top.
 
@@ -8,7 +8,8 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 
 - Headless controller on the official LocalSend protocol core (v2.2) — no LocalSend GUI, TUI, or tray
 - Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images, video, and file-manager copies ride the file pipeline, text stays a text message)
-- Incoming transfers are **never** auto-accepted by default: an Accept/Decline card appears in the panel, and A top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons). Opting in per device with **Always accept from this device** (`~/.local/state/omarchy/localsend-trusted.json`) skips the card for that fingerprint
+- Incoming transfers are **never** auto-accepted by default: an Accept/Decline card appears in the panel, and a top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons). Opting in per device with **Always accept from this device** (`~/.local/state/omarchy/localsend-trusted.json`) skips the card for that fingerprint
+- **Right-click pause/resume**: right-click the bar icon to pause or resume the receiver directly (the icon dims when paused and the tooltip shows live status and nearby device count)
 - **Send again**: after a successful send, a tile re-sends the current payload to the same device in one click
 - **Panel settings**: toggles for the receiver, offer banner, trusted-device auto-accept, and history saving, plus one-click removal of all trusted devices
 - Offers follow **Do Not Disturb**: silencing notifications (bar moon or `SUPER+CTRL+comma`) hides the banner at once; a pending offer reappears when you unsilence
@@ -25,6 +26,28 @@ Quit any running LocalSend GUI first — both programs bind port `53317` — the
 ```bash
 omarchy plugin add https://github.com/ansonboby/omarchy-localsend --enable --yes
 ```
+
+## Remove
+
+```bash
+omarchy plugin remove anson.localsend
+```
+
+To also remove saved state and the cached controller binary:
+
+```bash
+rm -rf ~/.local/state/omarchy/localsend-controller \
+  ~/.local/state/omarchy/localsend-history.json \
+  ~/.local/state/omarchy/localsend-trusted.json \
+  ~/.local/state/omarchy/localsend-settings.json \
+  ~/.cache/omarchy-localsend
+```
+
+## External Dependencies & License
+
+- **License:** MIT (`LICENSE`), based on `cryptobredda/omarchy-localsend` (MIT).
+- **Runtime:** `omarchy-shell` / Quickshell, `bash`, `curl`, `sha256sum`, `wl-paste` (clipboard send), `omarchy-file-select` (file/folder picker), and `nautilus` (optional; falls back to `xdg-open` when clicking a saved transfer banner).
+- **Controller binary:** downloaded on first launch from this repo's attested GitHub Release (`controller-v2.0.8`) into `~/.cache/omarchy-localsend/`, verified against the size and SHA-256 pinned in `controller-release.env` before every launch.
 
 ## Settings
 
@@ -49,7 +72,7 @@ Changes apply on the next receiver restart (shell restart, or disable/enable the
 quickshell ipc -p /usr/share/omarchy/shell call anson.localsend open | close | toggle | refresh | clearHistory
 ```
 
-Keys inside the panel: `esc` close · `r` refresh · `f` share files · `d` share folder · `c` share clipboard · middle-click the bar icon to refresh devices.
+Keys inside the panel: `esc` close · `r` refresh · `f` share files · `d` share folder · `c` share clipboard · middle-click the bar icon to refresh devices · right-click the bar icon to pause or resume the receiver.
 
 ## Transfer decisions from a terminal
 

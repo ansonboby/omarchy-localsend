@@ -184,6 +184,10 @@ Item {
   }
 
   function restartDaemon() {
+    if (!receiverEnabled) {
+      phase = "paused"
+      return
+    }
     if (appMode) {
       phase = "app-running"
       return
@@ -355,13 +359,14 @@ Item {
           cleanupOutgoingClipboardTemp(String(files[0].name || ""))
         // History is off, but Send again must still track the latest device;
         // the seen set stops poll snapshots from re-applying old transfers.
-        if (state === "completed" && String(transfer.direction || "") === "outgoing" && transfer.peer) {
+        if (state === "completed" && String(transfer.direction || "") === "outgoing" && transfer.peer && transfer.id) {
           var seenId = String(transfer.id)
           if (!seenOff[seenId]) {
-            seenOff[seenId] = true
             var peerFingerprintOff = String(transfer.peer.fingerprint || "")
-            if (peerFingerprintOff !== "")
+            if (peerFingerprintOff !== "") {
+              seenOff[seenId] = true
               lastDevice = { fingerprint: peerFingerprintOff, alias: String(transfer.peer.alias || "") }
+            }
           }
         }
       }
@@ -638,6 +643,10 @@ Item {
       ready = false
       phase = "app-running"
     } else {
+      if (!receiverEnabled) {
+        phase = "paused"
+        return
+      }
       _intentionalStop = false
       if (!daemonProcess.running) startDaemon()
     }
