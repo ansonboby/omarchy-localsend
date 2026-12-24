@@ -34,6 +34,16 @@ Item {
   property var trustedFingerprints: []
   readonly property string trustedStatePath: home + "/.local/state/omarchy/localsend-trusted.json"
   property string _autoAcceptedOfferId: ""
+  // Panel toggles, persisted in localsend-settings.json. Defaults preserve the
+  // previous always-on behavior for existing installs.
+  property bool receiverEnabled: true
+  property bool bannerEnabled: true
+  property bool autoAcceptEnabled: true
+  property bool saveHistory: true
+  readonly property string settingsStatePath: home + "/.local/state/omarchy/localsend-settings.json"
+  // Transfer ids already used to update lastDevice; needed when history saving
+  // is off, where the persisted history cannot dedupe re-seen transfers.
+  property var _seenFinishedTransfers: ({})
 
   // --- launch settings ------------------------------------------------------
   // Settings live inline in ~/.config/omarchy/shell.json under this plugin's
@@ -105,6 +115,7 @@ Item {
     incoming: root.incoming
     transfers: root.transfers
     appMode: root.appMode
+    showBanner: root.bannerEnabled
     busy: root.busy
     formatBytes: root.formatBytes
     onAccepted: function(id) { root.acceptRequest(id) }
@@ -144,6 +155,10 @@ Item {
   }
 
   function startDaemon() {
+    if (!receiverEnabled) {
+      phase = "paused"
+      return
+    }
     if (controllerPath === "" || daemonProcess.running) return
     if (appMode) {
       phase = "app-running"
@@ -161,7 +176,7 @@ Item {
   }
 
   function scheduleRestart(immediate) {
-    if (_intentionalStop || appMode || controllerPath === "") return
+    if (!receiverEnabled || _intentionalStop || appMode || controllerPath === "") return
     var delay = immediate === true ? 200 : Math.min(30000, 1000 * Math.pow(2, Math.min(_restartAttempt, 5)))
     _restartAttempt++
     restartTimer.interval = delay
@@ -193,6 +208,15 @@ Item {
       return
     }
     if (parsed && parsed.event === "ready" && parsed.ok === true) {
+      if (!receiverEnabled) {
+        // Paused while the daemon was still starting (its socket may not have
+        // existed for the first shutdown attempt): shut it down now that it
+        // is actually up, instead of reporting "running" behind a Paused UI.
+        ready = false
+        phase = "paused"
+        requestDaemonShutdown()
+        return
+      }
       ready = true
       phase = "running"
       lastError = ""
@@ -312,13 +336,38 @@ Item {
     // One accept per offer id: snapshots poll every 450ms and would otherwise
     // re-send accept (or flicker) until the daemon drops the pending offer.
     if (id === _autoAcceptedOfferId) return
-    if (!isTrusted(offer.sender.fingerprint)) return
+    if (!autoAcceptEnabled || !isTrusted(offer.sender.fingerprint)) return
     _autoAcceptedOfferId = id
     acceptRequest(id)
   }
 
   function rememberFinished(list) {
     if (!Array.isArray(list)) return
+    if (!saveHistory) {
+      var seenOff = _seenFinishedTransfers
+      for (var i = 0; i < list.length; i++) {
+        var transfer = list[i]
+        if (!transfer) continue
+        var state = String(transfer.state || "")
+        if (state !== "completed" && state !== "declined" && state !== "cancelled" && state !== "failed") continue
+        var files = transfer.files instanceof Array ? transfer.files : []
+        if (String(transfer.direction || "") === "outgoing" && files.length === 1)
+          cleanupOutgoingClipboardTemp(String(files[0].name || ""))
+        // History is off, but Send again must still track the latest device;
+        // the seen set stops poll snapshots from re-applying old transfers.
+        if (state === "completed" && String(transfer.direction || "") === "outgoing" && transfer.peer) {
+          var seenId = String(transfer.id)
+          if (!seenOff[seenId]) {
+            seenOff[seenId] = true
+            var peerFingerprintOff = String(transfer.peer.fingerprint || "")
+            if (peerFingerprintOff !== "")
+              lastDevice = { fingerprint: peerFingerprintOff, alias: String(transfer.peer.alias || "") }
+          }
+        }
+      }
+      _seenFinishedTransfers = seenOff
+      return
+    }
     var current = Array.isArray(history) ? history.slice() : []
     for (var i = 0; i < list.length; i++) {
       var transfer = list[i]
@@ -353,9 +402,14 @@ Item {
       // Only a newly observed success updates the send-again target; re-seeing
       // old history entries must not clobber it with a stale device.
       if (state === "completed" && entry.direction === "out" && transfer.peer) {
-        var peerFingerprint = String(transfer.peer.fingerprint || "")
-        if (peerFingerprint !== "")
-          lastDevice = { fingerprint: peerFingerprint, alias: String(transfer.peer.alias || "") }
+        var seenNow = _seenFinishedTransfers
+        if (!seenNow[entry.id]) {
+          seenNow[entry.id] = true
+          _seenFinishedTransfers = seenNow
+          var peerFingerprint = String(transfer.peer.fingerprint || "")
+          if (peerFingerprint !== "")
+            lastDevice = { fingerprint: peerFingerprint, alias: String(transfer.peer.alias || "") }
+        }
       }
       current.unshift(entry)
     }
@@ -367,6 +421,7 @@ Item {
   }
 
   function persistHistory() {
+    if (!saveHistory) return
     try {
       historyFile.setText(JSON.stringify(history, null, 2))
     } catch (error) {}
@@ -383,7 +438,7 @@ Item {
         out.push(entry)
       }
     }
-    history = out
+    history = saveHistory ? out : []
   }
 
   function clearHistory() {
@@ -441,6 +496,97 @@ Item {
     trustedFingerprints = out
   }
 
+  function clearTrustedDevices() {
+    trustedFingerprints = []
+    persistTrusted()
+  }
+
+  function loadLocalSettings(raw) {
+    var data = null
+    try { data = JSON.parse(String(raw || "{}")) } catch (error) { data = null }
+    if (!data || Number(data.version) !== 1) return
+    receiverEnabled = data.receiver !== false
+    bannerEnabled = data.banner !== false
+    autoAcceptEnabled = data.autoAccept !== false
+    saveHistory = data.saveHistory !== false
+    if (!saveHistory) {
+      history = []
+      try { historyFile.setText("[]") } catch (error) {}
+    }
+    if (!receiverEnabled) pauseReceiver()
+  }
+
+  function persistLocalSettings() {
+    try {
+      settingsFile.setText(JSON.stringify({
+        version: 1,
+        receiver: receiverEnabled,
+        banner: bannerEnabled,
+        autoAccept: autoAcceptEnabled,
+        saveHistory: saveHistory
+      }, null, 2))
+    } catch (error) {}
+  }
+
+  function requestDaemonShutdown() {
+    if (!daemonProcess.running || shutdownProcess.running) return
+    shutdownProcess.command = [controllerPath, "shutdown"]
+    shutdownProcess.running = true
+  }
+
+  function pauseReceiver() {
+    _rpcQueue = []
+    _snapshotQueued = false
+    _currentRpc = null
+    if (rpcProcess.running) rpcProcess.running = false
+    _restartRequested = false
+    _intentionalStop = true
+    requestDaemonShutdown()
+    ready = false
+    phase = "paused"
+  }
+
+  function resumeReceiver() {
+    _intentionalStop = false
+    if (appMode) {
+      phase = "app-running"
+      return
+    }
+    if (daemonProcess.running) {
+      // The old daemon is still exiting from the pause: restart immediately
+      // when it lands instead of taking the failure backoff path.
+      _restartRequested = true
+      phase = "starting"
+      return
+    }
+    // No daemon to wait for: a still-running shutdown RPC is stale and must
+    // not be allowed to connect to the daemon we are about to start.
+    if (shutdownProcess.running) shutdownProcess.running = false
+    startDaemon()
+  }
+
+  function setSetting(key, enabled) {
+    enabled = enabled === true
+    if (key === "receiver") {
+      receiverEnabled = enabled
+      if (enabled) resumeReceiver()
+      else pauseReceiver()
+    } else if (key === "banner") {
+      bannerEnabled = enabled
+    } else if (key === "autoAccept") {
+      autoAcceptEnabled = enabled
+    } else if (key === "saveHistory") {
+      if (!enabled) {
+        history = []
+        try { historyFile.setText("[]") } catch (error) {}
+      }
+      saveHistory = enabled
+    } else {
+      return
+    }
+    persistLocalSettings()
+  }
+
   function loadShellConfig(raw) {
     var config = null
     try { config = JSON.parse(String(raw || "{}")) } catch (error) { config = null }
@@ -487,8 +633,7 @@ Item {
       if (rpcProcess.running) rpcProcess.running = false
       if (daemonProcess.running) {
         _intentionalStop = true
-        shutdownProcess.command = [controllerPath, "shutdown"]
-        shutdownProcess.running = true
+        requestDaemonShutdown()
       }
       ready = false
       phase = "app-running"
@@ -790,6 +935,13 @@ Item {
     running: false
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      // The shutdown RPC can fail before the daemon's socket exists (still
+      // downloading/starting). If a stop is still wanted, kill the launcher
+      // process directly rather than leaving the receiver listening.
+      if (exitCode !== 0 && (!root.receiverEnabled || root.appMode) && daemonProcess.running)
+        daemonProcess.running = false
+    }
   }
 
   Process {
@@ -810,7 +962,7 @@ Item {
     onExited: function(exitCode, exitStatus) {
       startupTimeout.stop()
       root.ready = false
-      root.phase = "stopped"
+      root.phase = root.receiverEnabled ? "stopped" : "paused"
       root.daemon = ({})
       root.devices = []
       root.incoming = null
@@ -823,6 +975,9 @@ Item {
       }
       var immediate = root._restartRequested
       root._restartRequested = false
+      // Immediate restart (resume right after pause): do not let a stale
+      // shutdown RPC land on the fresh daemon.
+      if (immediate && shutdownProcess.running) shutdownProcess.running = false
       root.scheduleRestart(immediate)
     }
   }
@@ -876,6 +1031,20 @@ Item {
       root.trustedFingerprints = []
       // The state directory normally exists (history lives there); create it
       // so a first-ever toggle can write the file.
+      Quickshell.execDetached(["mkdir", "-p", root.home + "/.local/state/omarchy"])
+    }
+  }
+
+  FileView {
+    id: settingsFile
+    path: root.settingsStatePath
+    atomicWrites: true
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.loadLocalSettings(text())
+    onLoadFailed: {
+      // Missing file means the all-on defaults above; create the state
+      // directory so the first toggle can persist.
       Quickshell.execDetached(["mkdir", "-p", root.home + "/.local/state/omarchy"])
     }
   }

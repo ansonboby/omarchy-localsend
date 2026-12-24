@@ -10,6 +10,7 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 - Auto-run device discovery with a manual refresh; share **files, folders, or the clipboard** (images, video, and file-manager copies ride the file pipeline, text stays a text message)
 - Incoming transfers are **never** auto-accepted by default: an Accept/Decline card appears in the panel, and A top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons). Opting in per device with **Always accept from this device** (`~/.local/state/omarchy/localsend-trusted.json`) skips the card for that fingerprint
 - **Send again**: after a successful send, a tile re-sends the current payload to the same device in one click
+- **Panel settings**: toggles for the receiver, offer banner, trusted-device auto-accept, and history saving, plus one-click removal of all trusted devices
 - Offers follow **Do Not Disturb**: silencing notifications (bar moon or `SUPER+CTRL+comma`) hides the banner at once; a pending offer reappears when you unsilence
 - Live transfer progress, cancel, and error surfacing for both directions
 - **Persistent history** (last 24 finished transfers in `~/.local/state/omarchy/localsend-history.json`) shown as RECENT TRANSFERS, with one-click clear
@@ -27,7 +28,9 @@ omarchy plugin add https://github.com/ansonboby/omarchy-localsend --enable --yes
 
 ## Settings
 
-Settings live inline in the plugin's `shell.json` entry (integrated settings UI, `omarchy-plugin` tooling, or a plain edit all work):
+The panel's **SETTINGS** section toggles the receiver, incoming banner, trusted-device auto-accept, and history saving; those choices persist in `~/.local/state/omarchy/localsend-settings.json` (all on by default).
+
+Alias and destination live inline in the plugin's `shell.json` entry (integrated settings UI, `omarchy-plugin` tooling, or a plain edit all work):
 
 ```json
 { "id": "anson.localsend", "destination": "~/Downloads" }

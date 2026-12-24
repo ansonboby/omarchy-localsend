@@ -535,7 +535,9 @@ Panel {
               width: parent.width
               text: root.localsend && root.localsend.ready
                 ? "No nearby devices found."
-                : "Starting the LocalSend receiver..."
+                : (root.localsend && !root.localsend.receiverEnabled
+                  ? "Receiver is paused."
+                  : "Starting the LocalSend receiver...")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -626,6 +628,75 @@ Panel {
                   width: parent.width
                   historyEntry: modelData
                 }
+              }
+            }
+          }
+
+          PanelSeparator {
+            foreground: root.foreground
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(7)
+
+            PanelSectionHeader {
+              text: "SETTINGS"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(3)
+
+              SettingRow {
+                width: parent.width
+                settingKey: "receiver"
+                label: "Receiver running"
+                detail: root.localsend && root.localsend.appMode
+                  ? "LocalSend app is running"
+                  : (root.localsend && root.localsend.ready
+                    ? "Listening for nearby devices"
+                    : (root.localsend && root.localsend.receiverEnabled ? "Starting..." : "Paused"))
+                checked: !!(root.localsend && root.localsend.receiverEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "banner"
+                label: "Incoming offer banner"
+                detail: "Top-right Accept / Decline card"
+                checked: !!(root.localsend && root.localsend.bannerEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "autoAccept"
+                label: "Auto-accept trusted devices"
+                detail: (root.localsend && root.localsend.trustedFingerprints ? root.localsend.trustedFingerprints.length : 0) + " trusted device(s)"
+                checked: !!(root.localsend && root.localsend.autoAcceptEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingActionRow {
+                width: parent.width
+                label: "Forget trusted devices"
+                detail: "Remove every saved fingerprint"
+                actionLabel: "FORGET"
+                enabled: !!(root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0)
+                onClicked: if (root.localsend) root.localsend.clearTrustedDevices()
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "saveHistory"
+                label: "Save transfer history"
+                detail: "Keep recent transfers after a restart"
+                checked: !!(root.localsend && root.localsend.saveHistory)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
               }
             }
           }
@@ -867,6 +938,172 @@ Panel {
         font.bold: true
         font.letterSpacing: 0.6
       }
+    }
+  }
+
+  component SettingRow: CursorSurface {
+    id: settingRow
+
+    property string settingKey: ""
+    property string label: ""
+    property string detail: ""
+    property bool checked: false
+    signal toggled()
+
+    foreground: root.foreground
+    fill: Style.hoverFillFor(root.foreground, Color.accent)
+    hasCursor: settingMouse.containsMouse
+    implicitHeight: Style.space(48)
+    opacity: enabled ? 1.0 : 0.55
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
+      spacing: Style.space(9)
+
+      Text {
+        text: settingRow.checked ? "󰄯" : "󰄰"
+        color: settingRow.checked ? root.foreground : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(1)
+
+        Text {
+          Layout.fillWidth: true
+          text: settingRow.label
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          visible: settingRow.detail !== ""
+          Layout.fillWidth: true
+          text: settingRow.detail
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+      }
+
+      BorderSurface {
+        implicitWidth: Style.space(46)
+        implicitHeight: Style.space(24)
+        color: settingRow.checked ? Style.selectedFillFor(root.foreground, Color.accent) : "transparent"
+        borderSpec: settingRow.checked ? Border.controlSpec("normal", root.foreground, Color.accent) : Border.none()
+        radius: Style.cornerRadius
+
+        Text {
+          anchors.centerIn: parent
+          text: settingRow.checked ? "ON" : "OFF"
+          color: settingRow.checked ? root.foreground : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.letterSpacing: 0.6
+        }
+      }
+    }
+
+    MouseArea {
+      id: settingMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: settingRow.enabled && !!root.localsend
+      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: settingRow.toggled()
+    }
+  }
+
+  component SettingActionRow: CursorSurface {
+    id: settingActionRow
+
+    property string label: ""
+    property string detail: ""
+    property string actionLabel: ""
+    signal clicked()
+
+    foreground: root.foreground
+    fill: Style.hoverFillFor(root.foreground, Color.accent)
+    hasCursor: actionMouse.containsMouse
+    implicitHeight: Style.space(48)
+    opacity: enabled ? 1.0 : 0.55
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
+      spacing: Style.space(9)
+
+      Text {
+        text: "󰅖"
+        color: settingActionRow.enabled ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(1)
+
+        Text {
+          Layout.fillWidth: true
+          text: settingActionRow.label
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          visible: settingActionRow.detail !== ""
+          Layout.fillWidth: true
+          text: settingActionRow.detail
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+      }
+
+      BorderSurface {
+        implicitWidth: actionText.implicitWidth + Style.space(16)
+        implicitHeight: Style.space(24)
+        color: "transparent"
+        borderSpec: settingActionRow.enabled ? Border.controlSpec("normal", root.urgent, Color.accent) : Border.none()
+        radius: Style.cornerRadius
+
+        Text {
+          id: actionText
+          anchors.centerIn: parent
+          text: settingActionRow.actionLabel
+          color: settingActionRow.enabled ? root.urgent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.letterSpacing: 0.6
+        }
+      }
+    }
+
+    MouseArea {
+      id: actionMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: settingActionRow.enabled && !!root.localsend
+      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: settingActionRow.clicked()
     }
   }
 

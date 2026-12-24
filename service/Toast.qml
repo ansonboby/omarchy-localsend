@@ -19,6 +19,7 @@ QtObject {
   property var incoming: null
   property var transfers: null
   property bool appMode: false
+  property bool showBanner: true
   property bool busy: false
   property var formatBytes: null
   property string dismissedId: ""
@@ -149,13 +150,13 @@ QtObject {
       required property var modelData
 
       readonly property var request: stack.incoming && stack.incoming.id
-        && !stack.appMode && !stack.silenced
+        && stack.showBanner && !stack.appMode && !stack.silenced
         && String(stack.incoming.id) !== stack.dismissedId
         ? stack.incoming : null
       readonly property color bodyColor: Qt.darker(Color.notifications.text, 1.15)
 
       screen: modelData
-      visible: stack.silenced
+      visible: !stack.showBanner || stack.silenced
         ? false
         : (stack.stage === "offer" ? request !== null : stack.stage !== "")
 
