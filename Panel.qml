@@ -141,9 +141,14 @@ Panel {
     return stateLabel(value)
   }
 
-  onOpenedChanged: if (opened) {
-    if (localsend) localsend.queueSnapshot()
-    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  onOpenedChanged: {
+    if (opened) {
+      if (localsend) localsend.queueSnapshot()
+      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    } else {
+      forgetPending = false
+      clearPending = false
+    }
   }
 
   IpcHandler {
@@ -229,12 +234,19 @@ Panel {
                   onClicked: root.localsend.refresh()
                 }
                 PanelActionButton {
-                  iconText: root.settingsOpen ? "󰘐" : "󰒓"
+                  iconText: "󰒓"
                   tooltipText: root.settingsOpen ? "Hide panel settings" : "Panel settings"
-                  foreground: root.settingsOpen ? Color.accent : root.foreground
+                  foreground: root.foreground
+                  outlined: root.settingsOpen
                   fontFamily: root.fontFamily
                   enabled: root.localsend !== null
-                  onClicked: root.settingsOpen = !root.settingsOpen
+                  onClicked: {
+                    root.settingsOpen = !root.settingsOpen
+                    if (!root.settingsOpen) {
+                      root.forgetPending = false
+                      root.clearPending = false
+                    }
+                  }
                 }
               }
             }
@@ -339,35 +351,44 @@ Panel {
                 }
 
                 Repeater {
-                  model: root.localsend.trustedFingerprints
-                  RowLayout {
+                  model: root.localsend ? root.localsend.trustedFingerprints : []
+                  Item {
+                    required property var modelData
                     width: parent.width
-                    spacing: Style.space(9)
-                    anchors.leftMargin: Style.space(10)
-                    anchors.rightMargin: Style.space(8)
+                    implicitHeight: Math.max(Style.space(32), trustedRow.implicitHeight)
 
-                    Text {
-                      Layout.fillWidth: true
-                      text: String(modelData).slice(0, 8) + "…"
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.body
-                      elide: Text.ElideRight
-                      textFormat: Text.PlainText
-                    }
+                    RowLayout {
+                      id: trustedRow
+                      anchors.fill: parent
+                      anchors.leftMargin: Style.space(10)
+                      anchors.rightMargin: Style.space(8)
+                      spacing: Style.space(9)
 
-                    PanelActionButton {
-                      iconText: "✕"
-                      tooltipText: "Remove this trusted device"
-                      foreground: root.dim
-                      fontFamily: root.fontFamily
-                      fontSize: Style.font.caption
-                      onClicked: if (root.localsend) root.localsend.setTrusted(modelData, false)
+                      Text {
+                        Layout.fillWidth: true
+                        text: String(modelData).slice(0, 8) + "…"
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                      }
+
+                      PanelActionButton {
+                        iconText: "✕"
+                        tooltipText: "Remove this trusted device"
+                        foreground: root.dim
+                        hoverColor: root.urgent
+                        fontFamily: root.fontFamily
+                        fontSize: Style.font.caption
+                        onClicked: if (root.localsend) root.localsend.setTrusted(modelData, false)
+                      }
                     }
                   }
                 }
 
                 SettingActionRow {
+                  visible: !root.forgetPending
                   width: parent.width
                   label: "Forget all trusted devices"
                   detail: "Remove every saved fingerprint"
@@ -376,45 +397,15 @@ Panel {
                   onClicked: root.forgetPending = true
                 }
 
-                Column {
+                ConfirmPrompt {
                   visible: root.forgetPending
                   width: parent.width
-                  spacing: Style.space(3)
-
-                  Text {
-                    width: parent.width
-                    text: "Remove every saved trusted device?"
-                    color: root.urgent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                  }
-
-                  RowLayout {
-                    width: parent.width
-                    spacing: Style.space(6)
-
-                    PanelActionButton {
-                      Layout.fillWidth: true
-                      iconText: ""
-                      label: "Cancel"
-                      foreground: root.dim
-                      fontFamily: root.fontFamily
-                      onClicked: root.forgetPending = false
-                    }
-
-                    PanelActionButton {
-                      Layout.fillWidth: true
-                      iconText: ""
-                      label: "FORGET ALL"
-                      foreground: root.urgent
-                      fontFamily: root.fontFamily
-                      onClicked: {
-                        if (root.localsend) root.localsend.clearTrustedDevices()
-                        root.forgetPending = false
-                      }
-                    }
+                  promptText: "Remove every saved trusted device?"
+                  confirmLabel: "FORGET ALL"
+                  onCancelled: root.forgetPending = false
+                  onConfirmed: {
+                    if (root.localsend) root.localsend.clearTrustedDevices()
+                    root.forgetPending = false
                   }
                 }
               }
@@ -435,12 +426,25 @@ Panel {
               }
 
               SettingActionRow {
+                visible: !root.clearPending
                 width: parent.width
                 label: "Clear transfer history"
                 detail: "Remove all saved transfer records"
                 actionLabel: "CLEAR"
-                enabled: true
+                enabled: !!(root.localsend && root.localsend.history && root.localsend.history.length > 0)
                 onClicked: root.clearPending = true
+              }
+
+              ConfirmPrompt {
+                visible: root.clearPending
+                width: parent.width
+                promptText: "Clear all saved transfer records?"
+                confirmLabel: "CLEAR"
+                onCancelled: root.clearPending = false
+                onConfirmed: {
+                  if (root.localsend) root.localsend.clearHistory()
+                  root.clearPending = false
+                }
               }
 
               PanelSectionHeader {
@@ -449,59 +453,71 @@ Panel {
                 fontFamily: root.fontFamily
               }
 
-              RowLayout {
+              Item {
                 width: parent.width
-                spacing: Style.space(9)
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(8)
+                implicitHeight: Math.max(Style.space(28), aliasRow.implicitHeight)
 
-                Text {
-                  width: Style.space(100)
-                  text: "Alias"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  textFormat: Text.PlainText
-                }
+                RowLayout {
+                  id: aliasRow
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(8)
+                  spacing: Style.space(9)
 
-                Text {
-                  Layout.fillWidth: true
-                  text: root.localsend && root.localsend.settingsAlias !== ""
-                    ? String(root.localsend.settingsAlias)
-                    : "(using LocalSend app name)"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  elide: Text.ElideRight
-                  textFormat: Text.PlainText
+                  Text {
+                    Layout.preferredWidth: Style.space(90)
+                    text: "Alias"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    textFormat: Text.PlainText
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    text: root.localsend && root.localsend.settingsAlias !== ""
+                      ? String(root.localsend.settingsAlias)
+                      : "(using LocalSend app name)"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                  }
                 }
               }
 
-              RowLayout {
+              Item {
                 width: parent.width
-                spacing: Style.space(9)
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(8)
+                implicitHeight: Math.max(Style.space(28), destRow.implicitHeight)
 
-                Text {
-                  width: Style.space(100)
-                  text: "Destination"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  textFormat: Text.PlainText
-                }
+                RowLayout {
+                  id: destRow
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(8)
+                  spacing: Style.space(9)
 
-                Text {
-                  Layout.fillWidth: true
-                  text: root.localsend && root.localsend.resolvedDestination !== ""
-                    ? String(root.localsend.resolvedDestination)
-                    : "(default Downloads)"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  elide: Text.ElideMiddle
-                  textFormat: Text.PlainText
+                  Text {
+                    Layout.preferredWidth: Style.space(90)
+                    text: "Destination"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    textFormat: Text.PlainText
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    text: root.localsend && root.localsend.resolvedDestination !== ""
+                      ? String(root.localsend.resolvedDestination)
+                      : "(default Downloads)"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                  }
                 }
               }
             }
@@ -1139,7 +1155,6 @@ Panel {
     property string label: ""
     property string detail: ""
     property bool checked: false
-    property bool enabled: true
     signal toggled()
 
     foreground: root.foreground
@@ -1213,6 +1228,98 @@ Panel {
       enabled: settingRow.enabled && !!root.localsend
       cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
       onClicked: settingRow.toggled()
+    }
+  }
+
+  component ConfirmPrompt: BorderSurface {
+    id: confirmPrompt
+
+    property string promptText: ""
+    property string confirmLabel: "CONFIRM"
+    signal cancelled()
+    signal confirmed()
+
+    color: Style.selectedFillFor(root.urgent, root.urgent)
+    borderSpec: Border.flat(root.urgent, 1)
+    radius: Style.cornerRadius
+    implicitHeight: confirmCol.implicitHeight + Style.space(16)
+
+    Column {
+      id: confirmCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
+      spacing: Style.space(6)
+
+      Text {
+        width: parent.width
+        text: confirmPrompt.promptText
+        color: root.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+      }
+
+      RowLayout {
+        width: parent.width
+        spacing: Style.space(6)
+
+        BorderSurface {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(28)
+          color: cancelMouse.containsMouse ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
+          borderSpec: Border.controlSpec(cancelMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, Color.accent)
+          radius: Style.cornerRadius
+
+          Text {
+            anchors.centerIn: parent
+            text: "Cancel"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            textFormat: Text.PlainText
+          }
+
+          MouseArea {
+            id: cancelMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: confirmPrompt.cancelled()
+          }
+        }
+
+        BorderSurface {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(28)
+          color: confirmMouse.containsMouse ? Style.selectedFillFor(root.urgent, root.urgent) : "transparent"
+          borderSpec: Border.controlSpec(confirmMouse.containsMouse ? "hover-cursor" : "normal", root.urgent, Color.accent)
+          radius: Style.cornerRadius
+
+          Text {
+            anchors.centerIn: parent
+            text: confirmPrompt.confirmLabel
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            letterSpacing: 0.6
+            textFormat: Text.PlainText
+          }
+
+          MouseArea {
+            id: confirmMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: confirmPrompt.confirmed()
+          }
+        }
+      }
     }
   }
 
