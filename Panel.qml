@@ -21,6 +21,7 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool settingsOpen: false
   readonly property bool payloadReady: localsend && localsend.payloadKind !== ""
   readonly property int actionTileCount: localsend && String(localsend.lastDeviceAlias || "") !== "" ? 4 : 3
   readonly property var nearbyDevices: {
@@ -215,13 +216,24 @@ Panel {
               }
             }
             trailingControl: Component {
-              PanelActionButton {
-                iconText: root.localsend && root.localsend.daemon.refreshing ? "󰑓" : "󰑐"
-                tooltipText: "Refresh nearby devices"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: root.localsend && root.localsend.ready && !root.localsend.busy
-                onClicked: root.localsend.refresh()
+              Row {
+                spacing: Style.space(6)
+                PanelActionButton {
+                  iconText: root.localsend && root.localsend.daemon.refreshing ? "󰑓" : "󰑐"
+                  tooltipText: "Refresh nearby devices"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: root.localsend && root.localsend.ready && !root.localsend.busy
+                  onClicked: root.localsend.refresh()
+                }
+                PanelActionButton {
+                  iconText: "󰒓"
+                  tooltipText: "Panel settings"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: root.localsend !== null
+                  onClicked: root.settingsOpen = !root.settingsOpen
+                }
               }
             }
           }
@@ -248,6 +260,77 @@ Panel {
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
+          }
+
+          PanelSeparator {
+            visible: root.settingsOpen
+            foreground: root.foreground
+          }
+
+          Column {
+            visible: root.settingsOpen
+            width: parent.width
+            spacing: Style.space(7)
+
+            PanelSectionHeader {
+              text: "SETTINGS"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(3)
+
+              SettingRow {
+                width: parent.width
+                settingKey: "receiver"
+                label: "Receiver running"
+                detail: root.localsend && root.localsend.appMode
+                  ? "LocalSend app is running"
+                  : (root.localsend && root.localsend.ready
+                    ? "Listening for nearby devices"
+                    : (root.localsend && root.localsend.receiverEnabled ? "Starting..." : "Paused"))
+                checked: !!(root.localsend && root.localsend.receiverEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "banner"
+                label: "Incoming offer banner"
+                detail: "Top-right Accept / Decline card"
+                checked: !!(root.localsend && root.localsend.bannerEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "autoAccept"
+                label: "Auto-accept trusted devices"
+                detail: (root.localsend && root.localsend.trustedFingerprints ? root.localsend.trustedFingerprints.length : 0) + " trusted device(s)"
+                checked: !!(root.localsend && root.localsend.autoAcceptEnabled)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingActionRow {
+                width: parent.width
+                label: "Forget trusted devices"
+                detail: "Remove every saved fingerprint"
+                actionLabel: "FORGET"
+                enabled: !!(root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0)
+                onClicked: if (root.localsend) root.localsend.clearTrustedDevices()
+              }
+
+              SettingRow {
+                width: parent.width
+                settingKey: "saveHistory"
+                label: "Save transfer history"
+                detail: "Keep recent transfers after a restart"
+                checked: !!(root.localsend && root.localsend.saveHistory)
+                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+            }
           }
 
           Column {
@@ -632,74 +715,7 @@ Panel {
             }
           }
 
-          PanelSeparator {
-            foreground: root.foreground
-          }
 
-          Column {
-            width: parent.width
-            spacing: Style.space(7)
-
-            PanelSectionHeader {
-              text: "SETTINGS"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(3)
-
-              SettingRow {
-                width: parent.width
-                settingKey: "receiver"
-                label: "Receiver running"
-                detail: root.localsend && root.localsend.appMode
-                  ? "LocalSend app is running"
-                  : (root.localsend && root.localsend.ready
-                    ? "Listening for nearby devices"
-                    : (root.localsend && root.localsend.receiverEnabled ? "Starting..." : "Paused"))
-                checked: !!(root.localsend && root.localsend.receiverEnabled)
-                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
-              }
-
-              SettingRow {
-                width: parent.width
-                settingKey: "banner"
-                label: "Incoming offer banner"
-                detail: "Top-right Accept / Decline card"
-                checked: !!(root.localsend && root.localsend.bannerEnabled)
-                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
-              }
-
-              SettingRow {
-                width: parent.width
-                settingKey: "autoAccept"
-                label: "Auto-accept trusted devices"
-                detail: (root.localsend && root.localsend.trustedFingerprints ? root.localsend.trustedFingerprints.length : 0) + " trusted device(s)"
-                checked: !!(root.localsend && root.localsend.autoAcceptEnabled)
-                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
-              }
-
-              SettingActionRow {
-                width: parent.width
-                label: "Forget trusted devices"
-                detail: "Remove every saved fingerprint"
-                actionLabel: "FORGET"
-                enabled: !!(root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0)
-                onClicked: if (root.localsend) root.localsend.clearTrustedDevices()
-              }
-
-              SettingRow {
-                width: parent.width
-                settingKey: "saveHistory"
-                label: "Save transfer history"
-                detail: "Keep recent transfers after a restart"
-                checked: !!(root.localsend && root.localsend.saveHistory)
-                onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
-              }
-            }
-          }
 
           Text {
             visible: !!(root.localsend && root.localsend.daemon.destination)
