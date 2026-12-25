@@ -22,6 +22,8 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   property bool settingsOpen: false
+  property bool forgetPending: false
+  property bool clearPending: false
   readonly property bool payloadReady: localsend && localsend.payloadKind !== ""
   readonly property int actionTileCount: localsend && String(localsend.lastDeviceAlias || "") !== "" ? 4 : 3
   readonly property var nearbyDevices: {
@@ -227,9 +229,9 @@ Panel {
                   onClicked: root.localsend.refresh()
                 }
                 PanelActionButton {
-                  iconText: "󰒓"
-                  tooltipText: "Panel settings"
-                  foreground: root.foreground
+                  iconText: root.settingsOpen ? "󰘐" : "󰒓"
+                  tooltipText: root.settingsOpen ? "Hide panel settings" : "Panel settings"
+                  foreground: root.settingsOpen ? Color.accent : root.foreground
                   fontFamily: root.fontFamily
                   enabled: root.localsend !== null
                   onClicked: root.settingsOpen = !root.settingsOpen
@@ -282,17 +284,29 @@ Panel {
               width: parent.width
               spacing: Style.space(3)
 
+              PanelSectionHeader {
+                text: "RECEIVER"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
               SettingRow {
                 width: parent.width
                 settingKey: "receiver"
-                label: "Receiver running"
+                label: "Receiver"
                 detail: root.localsend && root.localsend.appMode
-                  ? "LocalSend app is running"
+                  ? "LocalSend app is running — receiver handed off"
                   : (root.localsend && root.localsend.ready
                     ? "Listening for nearby devices"
-                    : (root.localsend && root.localsend.receiverEnabled ? "Starting..." : "Paused"))
+                    : (root.localsend && root.localsend.receiverEnabled ? "Starting…" : "Paused"))
                 checked: !!(root.localsend && root.localsend.receiverEnabled)
                 onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              PanelSectionHeader {
+                text: "PRIVACY & TRUST"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
               }
 
               SettingRow {
@@ -313,13 +327,102 @@ Panel {
                 onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
               }
 
-              SettingActionRow {
+              Column {
                 width: parent.width
-                label: "Forget trusted devices"
-                detail: "Remove every saved fingerprint"
-                actionLabel: "FORGET"
-                enabled: !!(root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0)
-                onClicked: if (root.localsend) root.localsend.clearTrustedDevices()
+                visible: root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0
+                spacing: Style.space(3)
+
+                PanelSectionHeader {
+                  text: "TRUSTED DEVICES"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Repeater {
+                  model: root.localsend.trustedFingerprints
+                  RowLayout {
+                    width: parent.width
+                    spacing: Style.space(9)
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(8)
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: String(modelData).slice(0, 8) + "…"
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                    }
+
+                    PanelActionButton {
+                      iconText: "✕"
+                      tooltipText: "Remove this trusted device"
+                      foreground: root.dim
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      onClicked: if (root.localsend) root.localsend.setTrusted(modelData, false)
+                    }
+                  }
+                }
+
+                SettingActionRow {
+                  width: parent.width
+                  label: "Forget all trusted devices"
+                  detail: "Remove every saved fingerprint"
+                  actionLabel: "FORGET ALL"
+                  enabled: !!(root.localsend && root.localsend.trustedFingerprints && root.localsend.trustedFingerprints.length > 0)
+                  onClicked: root.forgetPending = true
+                }
+
+                Column {
+                  visible: root.forgetPending
+                  width: parent.width
+                  spacing: Style.space(3)
+
+                  Text {
+                    width: parent.width
+                    text: "Remove every saved trusted device?"
+                    color: root.urgent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                  }
+
+                  RowLayout {
+                    width: parent.width
+                    spacing: Style.space(6)
+
+                    PanelActionButton {
+                      Layout.fillWidth: true
+                      iconText: ""
+                      label: "Cancel"
+                      foreground: root.dim
+                      fontFamily: root.fontFamily
+                      onClicked: root.forgetPending = false
+                    }
+
+                    PanelActionButton {
+                      Layout.fillWidth: true
+                      iconText: ""
+                      label: "FORGET ALL"
+                      foreground: root.urgent
+                      fontFamily: root.fontFamily
+                      onClicked: {
+                        if (root.localsend) root.localsend.clearTrustedDevices()
+                        root.forgetPending = false
+                      }
+                    }
+                  }
+                }
+              }
+
+              PanelSectionHeader {
+                text: "DATA & HISTORY"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
               }
 
               SettingRow {
@@ -329,6 +432,77 @@ Panel {
                 detail: "Keep recent transfers after a restart"
                 checked: !!(root.localsend && root.localsend.saveHistory)
                 onToggled: if (root.localsend) root.localsend.setSetting(settingKey, !checked)
+              }
+
+              SettingActionRow {
+                width: parent.width
+                label: "Clear transfer history"
+                detail: "Remove all saved transfer records"
+                actionLabel: "CLEAR"
+                enabled: true
+                onClicked: root.clearPending = true
+              }
+
+              PanelSectionHeader {
+                text: "DEVICE"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(9)
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(8)
+
+                Text {
+                  width: Style.space(100)
+                  text: "Alias"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  textFormat: Text.PlainText
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.localsend && root.localsend.settingsAlias !== ""
+                    ? String(root.localsend.settingsAlias)
+                    : "(using LocalSend app name)"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(9)
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(8)
+
+                Text {
+                  width: Style.space(100)
+                  text: "Destination"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  textFormat: Text.PlainText
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.localsend && root.localsend.resolvedDestination !== ""
+                    ? String(root.localsend.resolvedDestination)
+                    : "(default Downloads)"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  elide: Text.ElideMiddle
+                  textFormat: Text.PlainText
+                }
               }
             }
           }
@@ -965,6 +1139,7 @@ Panel {
     property string label: ""
     property string detail: ""
     property bool checked: false
+    property bool enabled: true
     signal toggled()
 
     foreground: root.foreground
