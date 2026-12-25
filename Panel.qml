@@ -1307,7 +1307,7 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
-            letterSpacing: 0.6
+            font.letterSpacing: 0.6
             textFormat: Text.PlainText
           }
 
