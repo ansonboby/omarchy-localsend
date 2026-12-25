@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -34,7 +35,7 @@ BarWidget {
         : (isPaused
             ? Qt.darker(bar.foreground, 2.2)
             : (localsend && localsend.ready ? bar.foreground : Qt.darker(bar.foreground, 1.65))))
-    : Color.foreground
+    : Commons.Color.foreground
   readonly property string barTooltipText: {
     if (!localsend) return "LocalSend"
     if (appMode) return "LocalSend — App running (port handed off)"

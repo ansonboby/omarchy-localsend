@@ -32,6 +32,7 @@ Item {
   // Opt-in auto-accept for known devices; persisted outside shell.json because
   // that config is read-only for plugins.
   property var trustedFingerprints: []
+  property var trustedAliases: ({})
   readonly property string trustedStatePath: home + "/.local/state/omarchy/localsend-trusted.json"
   property string _autoAcceptedOfferId: ""
   // Panel toggles, persisted in localsend-settings.json. Defaults preserve the
@@ -40,6 +41,8 @@ Item {
   property bool bannerEnabled: true
   property bool autoAcceptEnabled: true
   property bool saveHistory: true
+  property string localAlias: ""
+  property string localDestination: ""
   readonly property string settingsStatePath: home + "/.local/state/omarchy/localsend-settings.json"
   // Transfer ids already used to update lastDevice; needed when history saving
   // is off, where the persisted history cannot dedupe re-seen transfers.
@@ -57,11 +60,12 @@ Item {
   readonly property string settingsAlias: String(pluginSettings.alias || "").trim()
   // No override -> pass no --alias, so the daemon's own chain runs: the
   // LocalSend app's stored name (flutter.ls_alias), then the hostname.
-  readonly property string resolvedAlias: settingsAlias
+  readonly property string resolvedAlias: localAlias.trim() !== "" ? localAlias.trim() : settingsAlias
   readonly property string settingsDestinationRaw: String(pluginSettings.destination || "").trim()
-  readonly property string resolvedDestination: settingsDestinationRaw.startsWith("~")
-    ? home + settingsDestinationRaw.slice(1)
-    : settingsDestinationRaw
+  readonly property string _effectiveDestinationRaw: localDestination.trim() !== "" ? localDestination.trim() : settingsDestinationRaw
+  readonly property string resolvedDestination: _effectiveDestinationRaw.startsWith("~")
+    ? home + _effectiveDestinationRaw.slice(1)
+    : _effectiveDestinationRaw
   property string _launchSignature: ""
 
   function launchSignature() {
@@ -101,6 +105,8 @@ Item {
   property int _snapshotFailures: 0
   property string _chooserMode: ""
   property string _chooserOutput: ""
+  property string _destChooserOutput: ""
+  property string _destChooserError: ""
   property string _clipboardTypeOutput: ""
   property bool _clipboardUriListProbe: false
   property int _clipboardSeq: 0
@@ -119,8 +125,8 @@ Item {
     busy: root.busy
     formatBytes: root.formatBytes
     onAccepted: function(id) { root.acceptRequest(id) }
-    onAlwaysAccepted: function(id, fingerprint) {
-      root.setTrusted(fingerprint, true)
+    onAlwaysAccepted: function(id, fingerprint, alias) {
+      root.setTrusted(fingerprint, true, alias)
       root.acceptRequest(id)
     }
     onDeclined: function(id) { root.declineRequest(id) }
@@ -333,6 +339,7 @@ Item {
     ready = String(snapshot.daemon.status || "") === "running"
     phase = ready ? "running" : String(snapshot.daemon.status || "unavailable")
     if (snapshot.error && snapshot.error.message) lastError = concise(snapshot.error.message)
+    syncTrustedAliasesFromSnapshot(snapshot)
     maybeAutoAccept()
     rememberFinished(snapshot.transfers)
   }
@@ -394,6 +401,9 @@ Item {
           ? String(files[0].name || "item")
           : String(transfer.fileCount || files.length || 1) + " items",
         peer: transfer.peer && transfer.peer.alias ? String(transfer.peer.alias) : "",
+        path: (String(transfer.direction || "") === "incoming" && state === "completed" && files.length > 0)
+          ? String(files[0].destinationPath || "")
+          : "",
         bytes: Number(transfer.totalBytes || 0),
         at: Number(transfer.finishedAt && Date.parse(transfer.finishedAt)
           ? Date.parse(transfer.finishedAt)
@@ -455,6 +465,17 @@ Item {
     persistHistory()
   }
 
+  function openPath(path) {
+    var target = String(path || "")
+    if (target === "") return
+    // nautilus --select highlights the file; fall back to opening its folder.
+    Quickshell.execDetached([
+      "bash", "-c",
+      "command -v nautilus >/dev/null 2>&1 && nautilus --select \"$1\" || xdg-open \"$(dirname \"$1\")\"",
+      "open-saved-file", target
+    ])
+  }
+
   function isFingerprint(value) {
     return /^[0-9a-f]{64}$/i.test(String(value || ""))
   }
@@ -468,24 +489,83 @@ Item {
     return false
   }
 
-  function setTrusted(fingerprint, trusted) {
+  function trustedLabel(fingerprint) {
+    var value = String(fingerprint || "")
+    var shortFp = value.slice(0, 8) + "…"
+    var key = value.toLowerCase()
+    var alias = trustedAliases && trustedAliases[key] ? String(trustedAliases[key]).trim() : ""
+    return alias !== "" ? (alias + " (" + shortFp + ")") : shortFp
+  }
+
+  function _copyAliases(source) {
+    var copy = ({})
+    if (!source || typeof source !== "object") return copy
+    for (var key in source) {
+      if (Object.prototype.hasOwnProperty.call(source, key)) copy[key] = source[key]
+    }
+    return copy
+  }
+
+  function setTrusted(fingerprint, trusted, alias) {
     var value = String(fingerprint || "")
     if (!isFingerprint(value)) return
+    var key = value.toLowerCase()
     var list = []
     var current = Array.isArray(trustedFingerprints) ? trustedFingerprints : []
     for (var i = 0; i < current.length; i++) {
       var item = String(current[i] || "")
-      if (!isFingerprint(item) || item.toLowerCase() === value.toLowerCase()) continue
+      if (!isFingerprint(item) || item.toLowerCase() === key) continue
       list.push(item)
     }
-    if (trusted === true) list.push(value)
+    var aliases = _copyAliases(trustedAliases)
+    if (trusted === true) {
+      list.push(value)
+      var rawAlias = alias !== undefined && alias !== null ? String(alias).trim() : ""
+      if (rawAlias !== "") aliases[key] = safeRemote(rawAlias)
+    } else {
+      delete aliases[key]
+    }
     trustedFingerprints = list
+    trustedAliases = aliases
     persistTrusted()
+  }
+
+  function syncTrustedAliasesFromSnapshot(snapshot) {
+    if (!snapshot) return
+    var changed = false
+    var aliases = _copyAliases(trustedAliases)
+    var seen = []
+    if (snapshot.devices instanceof Array) {
+      for (var i = 0; i < snapshot.devices.length; i++) {
+        var dev = snapshot.devices[i]
+        if (dev && dev.fingerprint && dev.alias) seen.push({ fp: dev.fingerprint, alias: dev.alias })
+      }
+    }
+    if (snapshot.incoming && snapshot.incoming.sender && snapshot.incoming.sender.fingerprint && snapshot.incoming.sender.alias) {
+      seen.push({ fp: snapshot.incoming.sender.fingerprint, alias: snapshot.incoming.sender.alias })
+    }
+    for (var j = 0; j < seen.length; j++) {
+      var fp = String(seen[j].fp || "").toLowerCase()
+      if (!isFingerprint(fp) || !isTrusted(fp)) continue
+      var cleaned = safeRemote(seen[j].alias)
+      if (cleaned !== "" && aliases[fp] !== cleaned) {
+        aliases[fp] = cleaned
+        changed = true
+      }
+    }
+    if (changed) {
+      trustedAliases = aliases
+      persistTrusted()
+    }
   }
 
   function persistTrusted() {
     try {
-      trustedFile.setText(JSON.stringify({ version: 1, trusted: trustedFingerprints }, null, 2))
+      trustedFile.setText(JSON.stringify({
+        version: 1,
+        trusted: trustedFingerprints,
+        aliases: trustedAliases
+      }, null, 2))
     } catch (error) {}
   }
 
@@ -493,20 +573,42 @@ Item {
     var data = null
     try { data = JSON.parse(String(raw || "{}")) } catch (error) { data = null }
     var out = []
+    var aliases = ({})
+    if (data && Number(data.version) === 1 && data.aliases && typeof data.aliases === "object") {
+      for (var mapKey in data.aliases) {
+        if (!Object.prototype.hasOwnProperty.call(data.aliases, mapKey)) continue
+        var fpKey = String(mapKey || "").toLowerCase()
+        if (!isFingerprint(fpKey)) continue
+        var mapAlias = String(data.aliases[mapKey] || "").trim()
+        if (mapAlias !== "") aliases[fpKey] = safeRemote(mapAlias)
+      }
+    }
     var list = data && Number(data.version) === 1 && Array.isArray(data.trusted) ? data.trusted : []
     for (var i = 0; i < list.length; i++) {
-      var value = String(list[i] || "")
+      var entry = list[i]
+      var value = ""
+      var entryAlias = ""
+      if (typeof entry === "string") {
+        value = entry
+      } else if (entry && typeof entry === "object") {
+        value = String(entry.fingerprint || "")
+        entryAlias = String(entry.alias || "").trim()
+      }
       if (!isFingerprint(value)) continue
+      var key = value.toLowerCase()
       var duplicate = false
       for (var j = 0; j < out.length; j++)
-        if (out[j].toLowerCase() === value.toLowerCase()) duplicate = true
+        if (out[j].toLowerCase() === key) duplicate = true
       if (!duplicate) out.push(value)
+      if (entryAlias !== "") aliases[key] = safeRemote(entryAlias)
     }
     trustedFingerprints = out
+    trustedAliases = aliases
   }
 
   function clearTrustedDevices() {
     trustedFingerprints = []
+    trustedAliases = ({})
     persistTrusted()
   }
 
@@ -514,15 +616,20 @@ Item {
     var data = null
     try { data = JSON.parse(String(raw || "{}")) } catch (error) { data = null }
     if (!data || Number(data.version) !== 1) return
+    var prevSig = launchSignature()
     receiverEnabled = data.receiver !== false
     bannerEnabled = data.banner !== false
     autoAcceptEnabled = data.autoAccept !== false
     saveHistory = data.saveHistory !== false
+    localAlias = typeof data.alias === "string" ? data.alias.trim() : ""
+    localDestination = typeof data.destination === "string" ? data.destination.trim() : ""
     if (!saveHistory) {
       history = []
       try { historyFile.setText("[]") } catch (error) {}
     }
     if (!receiverEnabled) pauseReceiver()
+    else if (daemonProcess.running && _launchSignature !== "" && launchSignature() !== prevSig)
+      restartDaemon()
   }
 
   function persistLocalSettings() {
@@ -532,9 +639,31 @@ Item {
         receiver: receiverEnabled,
         banner: bannerEnabled,
         autoAccept: autoAcceptEnabled,
-        saveHistory: saveHistory
+        saveHistory: saveHistory,
+        alias: localAlias,
+        destination: localDestination
       }, null, 2))
     } catch (error) {}
+  }
+
+  function setLocalAlias(value) {
+    var next = String(value || "").trim()
+    if (next === localAlias) return
+    var prevSig = launchSignature()
+    localAlias = next
+    persistLocalSettings()
+    if (daemonProcess.running && _launchSignature !== "" && launchSignature() !== prevSig)
+      restartDaemon()
+  }
+
+  function setLocalDestination(value) {
+    var next = String(value || "").trim()
+    if (next === localDestination) return
+    var prevSig = launchSignature()
+    localDestination = next
+    persistLocalSettings()
+    if (daemonProcess.running && _launchSignature !== "" && launchSignature() !== prevSig)
+      restartDaemon()
   }
 
   function requestDaemonShutdown() {
@@ -666,6 +795,34 @@ Item {
 
   function chooseFolder() {
     startChooser("folder")
+  }
+
+  function chooseDestination() {
+    if (destChooserProcess.running) return
+    _destChooserOutput = ""
+    _destChooserError = ""
+    destChooserProcess.command = ["omarchy-file-select", "--title", "Choose LocalSend download folder", "--directory"]
+    destChooserProcess.running = true
+  }
+
+  function finishDestChooser(exitCode) {
+    if (exitCode === 1) return
+    if (exitCode !== 0) {
+      lastError = concise(_destChooserError || "Folder chooser failed")
+      actionStatusTimer.restart()
+      return
+    }
+    var lines = String(_destChooserOutput || destChooserStdout.text || "").replace(/\r/g, "").split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var chosen = String(lines[i] || "").trim()
+      if (chosen !== "") {
+        setLocalDestination(chosen)
+        actionStatus = "Download folder updated"
+        actionStatusTimer.restart()
+        Quickshell.execDetached(["omarchy-shell", "-q", "shell", "summon", "anson.localsend"])
+        break
+      }
+    }
   }
 
   function startChooser(mode) {
@@ -862,6 +1019,7 @@ Item {
     appWatchTimer.stop()
     if (rpcProcess.running) rpcProcess.running = false
     if (chooserProcess.running) chooserProcess.running = false
+    if (destChooserProcess.running) destChooserProcess.running = false
     if (daemonProcess.running) daemonProcess.running = false
   }
 
@@ -1042,6 +1200,7 @@ Item {
     onLoaded: root.loadTrusted(text())
     onLoadFailed: {
       root.trustedFingerprints = []
+      root.trustedAliases = ({})
       // The state directory normally exists (history lives there); create it
       // so a first-ever toggle can write the file.
       Quickshell.execDetached(["mkdir", "-p", root.home + "/.local/state/omarchy"])
@@ -1076,6 +1235,22 @@ Item {
       onStreamFinished: root._chooserError = text
     }
     onExited: function(exitCode) { root.finishChooser(exitCode) }
+  }
+
+  Process {
+    id: destChooserProcess
+    command: []
+    running: false
+    stdout: StdioCollector {
+      id: destChooserStdout
+      waitForEnd: true
+      onStreamFinished: root._destChooserOutput = text
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root._destChooserError = text
+    }
+    onExited: function(exitCode) { root.finishDestChooser(exitCode) }
   }
 
   // Wayland clipboard probe for the Clipboard tile; feeding exit dispatch

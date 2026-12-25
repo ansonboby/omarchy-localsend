@@ -11,10 +11,10 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 - Incoming transfers are **never** auto-accepted by default: an Accept/Decline card appears in the panel, and a top-right banner with **Accept / Decline buttons** pops for the offer itself (no trip through the notification daemon — Omarchy's toasts can't carry action buttons). Opting in per device with **Always accept from this device** (`~/.local/state/omarchy/localsend-trusted.json`) skips the card for that fingerprint
 - **Right-click pause/resume**: right-click the bar icon to pause or resume the receiver directly (the icon dims when paused and the tooltip shows live status and nearby device count)
 - **Send again**: after a successful send, a tile re-sends the current payload to the same device in one click
-- **Panel settings**: toggles for the receiver, offer banner, trusted-device auto-accept, and history saving, plus one-click removal of all trusted devices
+- **Panel settings**: toggles for the receiver, offer banner, trusted-device auto-accept, and history saving, human-readable names for trusted devices, editable device alias and download folder, and one-click removal of all trusted devices
 - Offers follow **Do Not Disturb**: silencing notifications (bar moon or `SUPER+CTRL+comma`) hides the banner at once; a pending offer reappears when you unsilence
 - Live transfer progress, cancel, and error surfacing for both directions
-- **Persistent history** (last 24 finished transfers in `~/.local/state/omarchy/localsend-history.json`) shown as RECENT TRANSFERS, with one-click clear
+- **Persistent history** (last 24 finished transfers in `~/.local/state/omarchy/localsend-history.json`) shown as RECENT TRANSFERS (click a completed incoming entry to reveal it in the file manager), with one-click clear
 - **Synced with the LocalSend app**: device name follows the app's own (`flutter.ls_alias`) unless overridden; when the app runs, the daemon steps aside and hands it port `53317`, resuming when the app closes
 - TLS certificate pinning and a private, 0600 Unix management socket
 - Checksum-pinned controller binary: the launcher verifies sha256 **before every execution**
@@ -51,7 +51,7 @@ rm -rf ~/.local/state/omarchy/localsend-controller \
 
 ## Settings
 
-The panel's **SETTINGS** section toggles the receiver, incoming banner, trusted-device auto-accept, and history saving; those choices persist in `~/.local/state/omarchy/localsend-settings.json` (all on by default).
+The panel's **SETTINGS** section toggles the receiver, incoming banner, trusted-device auto-accept, and history saving, and lets you edit the device alias and download folder directly; those choices persist in `~/.local/state/omarchy/localsend-settings.json` (toggles on by default; empty alias/destination falls back to `shell.json` / LocalSend app name / XDG Downloads).
 
 Alias and destination live inline in the plugin's `shell.json` entry (integrated settings UI, `omarchy-plugin` tooling, or a plain edit all work):
 

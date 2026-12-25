@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -17,8 +18,8 @@ Panel {
   property var hostWidget: null
 
   readonly property var localsend: bar && bar.shell ? bar.shell.serviceFor("anson.localsend") : null
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   property bool settingsOpen: false
@@ -60,6 +61,12 @@ Panel {
     if (!localsend) return
     if (kind === "folder") localsend.chooseFolder()
     else localsend.chooseFiles()
+  }
+
+  function closeForDestinationChooser() {
+    close()
+    if (!localsend) return
+    localsend.chooseDestination()
   }
 
   function deviceGlyph(type) {
@@ -175,6 +182,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: aliasField.activeFocus
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
@@ -366,7 +374,9 @@ Panel {
 
                       Text {
                         Layout.fillWidth: true
-                        text: String(modelData).slice(0, 8) + "…"
+                        text: root.localsend
+                          ? root.localsend.trustedLabel(modelData)
+                          : (String(modelData).slice(0, 8) + "…")
                         color: root.dim
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.body
@@ -455,17 +465,17 @@ Panel {
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(Style.space(28), aliasRow.implicitHeight)
+                implicitHeight: Math.max(Style.space(34), aliasRow.implicitHeight)
 
                 RowLayout {
                   id: aliasRow
                   anchors.fill: parent
                   anchors.leftMargin: Style.space(10)
                   anchors.rightMargin: Style.space(8)
-                  spacing: Style.space(9)
+                  spacing: Style.space(8)
 
                   Text {
-                    Layout.preferredWidth: Style.space(90)
+                    Layout.preferredWidth: Style.space(82)
                     text: "Alias"
                     color: root.dim
                     font.family: root.fontFamily
@@ -473,33 +483,64 @@ Panel {
                     textFormat: Text.PlainText
                   }
 
-                  Text {
+                  TextField {
+                    id: aliasField
                     Layout.fillWidth: true
-                    text: root.localsend && root.localsend.settingsAlias !== ""
-                      ? String(root.localsend.settingsAlias)
-                      : "(using LocalSend app name)"
-                    color: root.foreground
+                    foreground: root.foreground
+                    accent: Commons.Color.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
+                    verticalPadding: Style.space(4)
+                    placeholderText: root.localsend && root.localsend.settingsAlias !== ""
+                      ? String(root.localsend.settingsAlias)
+                      : "LocalSend app name"
+                    text: root.localsend ? String(root.localsend.localAlias || "") : ""
+                    onAccepted: {
+                      if (root.localsend) root.localsend.setLocalAlias(text)
+                      keyCatcher.forceActiveFocus()
+                    }
+                    onEditingFinished: {
+                      if (root.localsend) root.localsend.setLocalAlias(text)
+                    }
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Escape) {
+                        text = root.localsend ? String(root.localsend.localAlias || "") : ""
+                        keyCatcher.forceActiveFocus()
+                        event.accepted = true
+                      }
+                    }
+                  }
+
+                  PanelActionButton {
+                    visible: !!(root.localsend && root.localsend.localAlias !== "")
+                    iconText: "󰅖"
+                    tooltipText: "Reset alias to default"
+                    foreground: root.dim
+                    hoverColor: root.urgent
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    onClicked: {
+                      if (root.localsend) root.localsend.setLocalAlias("")
+                      aliasField.text = ""
+                      keyCatcher.forceActiveFocus()
+                    }
                   }
                 }
               }
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(Style.space(28), destRow.implicitHeight)
+                implicitHeight: Math.max(Style.space(34), destRow.implicitHeight)
 
                 RowLayout {
                   id: destRow
                   anchors.fill: parent
                   anchors.leftMargin: Style.space(10)
                   anchors.rightMargin: Style.space(8)
-                  spacing: Style.space(9)
+                  spacing: Style.space(8)
 
                   Text {
-                    Layout.preferredWidth: Style.space(90)
+                    Layout.preferredWidth: Style.space(82)
                     text: "Destination"
                     color: root.dim
                     font.family: root.fontFamily
@@ -517,6 +558,46 @@ Panel {
                     font.pixelSize: Style.font.body
                     elide: Text.ElideMiddle
                     textFormat: Text.PlainText
+                  }
+
+                  BorderSurface {
+                    implicitWidth: chooseDestLabel.implicitWidth + Style.space(14)
+                    implicitHeight: Style.space(26)
+                    color: chooseDestMouse.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                    borderSpec: Border.controlSpec(chooseDestMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, Commons.Color.accent)
+                    radius: Style.cornerRadius
+
+                    Text {
+                      id: chooseDestLabel
+                      anchors.centerIn: parent
+                      text: "CHOOSE"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                      font.letterSpacing: 0.6
+                      textFormat: Text.PlainText
+                    }
+
+                    MouseArea {
+                      id: chooseDestMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      enabled: root.localsend !== null
+                      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                      onClicked: root.closeForDestinationChooser()
+                    }
+                  }
+
+                  PanelActionButton {
+                    visible: !!(root.localsend && root.localsend.localDestination !== "")
+                    iconText: "󰅖"
+                    tooltipText: "Reset destination to default"
+                    foreground: root.dim
+                    hoverColor: root.urgent
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    onClicked: if (root.localsend) root.localsend.setLocalDestination("")
                   }
                 }
               }
@@ -670,7 +751,13 @@ Panel {
                   MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: if (root.localsend) root.localsend.setTrusted(trustToggle.fingerprint, !trustToggle.trusted)
+                    onClicked: if (root.localsend) root.localsend.setTrusted(
+                      trustToggle.fingerprint,
+                      !trustToggle.trusted,
+                      root.localsend.incoming && root.localsend.incoming.sender
+                        ? String(root.localsend.incoming.sender.alias || "")
+                        : ""
+                    )
                   }
                 }
               }
@@ -736,8 +823,8 @@ Panel {
               visible: root.payloadReady
               width: parent.width
               implicitHeight: payloadRow.implicitHeight + Style.space(14)
-              color: Style.selectedFillFor(root.foreground, Color.accent)
-              borderSpec: Border.controlSpec("normal", root.foreground, Color.accent)
+              color: Style.selectedFillFor(root.foreground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
               radius: Style.cornerRadius
 
               RowLayout {
@@ -933,8 +1020,8 @@ Panel {
 
     foreground: root.foreground
     current: selected
-    fill: Style.hoverFillFor(root.foreground, Color.accent)
-    currentFill: Style.selectedFillFor(root.foreground, Color.accent)
+    fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
+    currentFill: Style.selectedFillFor(root.foreground, Commons.Color.accent)
     implicitHeight: Style.space(62)
 
     Column {
@@ -978,9 +1065,9 @@ Panel {
 
     implicitHeight: Style.space(36)
     color: filled
-      ? (mouse.containsMouse ? Style.focusFillFor(foreground, Color.accent) : Style.selectedFillFor(foreground, Color.accent))
-      : (mouse.containsMouse ? Style.hoverFillFor(foreground, Color.accent) : "transparent")
-    borderSpec: Border.controlSpec(mouse.containsMouse ? "hover-cursor" : "normal", foreground, Color.accent)
+      ? (mouse.containsMouse ? Style.focusFillFor(foreground, Commons.Color.accent) : Style.selectedFillFor(foreground, Commons.Color.accent))
+      : (mouse.containsMouse ? Style.hoverFillFor(foreground, Commons.Color.accent) : "transparent")
+    borderSpec: Border.controlSpec(mouse.containsMouse ? "hover-cursor" : "normal", foreground, Commons.Color.accent)
     radius: Style.cornerRadius
     opacity: enabled ? 1.0 : 0.45
 
@@ -1020,7 +1107,7 @@ Panel {
     }
 
     foreground: root.foreground
-    fill: Style.hoverFillFor(root.foreground, Color.accent)
+    fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
     implicitHeight: Style.space(54)
 
     MouseArea {
@@ -1078,14 +1165,14 @@ Panel {
         outlined: deviceRow.trusted
         fontFamily: root.fontFamily
         fontSize: Style.font.caption
-        onClicked: if (root.localsend && deviceRow.fingerprint !== "") root.localsend.setTrusted(deviceRow.fingerprint, !deviceRow.trusted)
+        onClicked: if (root.localsend && deviceRow.fingerprint !== "") root.localsend.setTrusted(deviceRow.fingerprint, !deviceRow.trusted, deviceRow.alias)
       }
 
       BorderSurface {
         implicitWidth: sendLabel.implicitWidth + Style.space(16)
         implicitHeight: Style.space(28)
-        color: root.payloadReady ? Style.selectedFillFor(root.foreground, Color.accent) : "transparent"
-        borderSpec: root.payloadReady ? Border.controlSpec("normal", root.foreground, Color.accent) : Border.none()
+        color: root.payloadReady ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
+        borderSpec: root.payloadReady ? Border.controlSpec("normal", root.foreground, Commons.Color.accent) : Border.none()
         radius: Style.cornerRadius
 
         Text {
@@ -1107,9 +1194,24 @@ Panel {
 
     property var historyEntry: null
     readonly property bool failed: historyEntry && (historyEntry.ok === false || String(historyEntry.state || "") === "failed")
+    readonly property bool canOpen: !!(historyEntry
+      && String(historyEntry.direction || "") === "in"
+      && String(historyEntry.state || "") === "completed"
+      && String(historyEntry.path || "") !== "")
 
     foreground: root.foreground
+    fill: canOpen ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+    hasCursor: canOpen && historyMouse.containsMouse
     implicitHeight: Style.space(46)
+
+    MouseArea {
+      id: historyMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: historyRow.canOpen
+      cursorShape: historyRow.canOpen ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: if (root.localsend && historyRow.canOpen) root.localsend.openPath(historyRow.historyEntry.path)
+    }
 
     RowLayout {
       anchors.fill: parent
@@ -1171,7 +1273,7 @@ Panel {
     signal toggled()
 
     foreground: root.foreground
-    fill: Style.hoverFillFor(root.foreground, Color.accent)
+    fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
     hasCursor: settingMouse.containsMouse
     implicitHeight: Style.space(48)
     opacity: enabled ? 1.0 : 0.55
@@ -1218,8 +1320,8 @@ Panel {
       BorderSurface {
         implicitWidth: Style.space(46)
         implicitHeight: Style.space(24)
-        color: settingRow.checked ? Style.selectedFillFor(root.foreground, Color.accent) : "transparent"
-        borderSpec: settingRow.checked ? Border.controlSpec("normal", root.foreground, Color.accent) : Border.none()
+        color: settingRow.checked ? Style.selectedFillFor(root.foreground, Commons.Color.accent) : "transparent"
+        borderSpec: settingRow.checked ? Border.controlSpec("normal", root.foreground, Commons.Color.accent) : Border.none()
         radius: Style.cornerRadius
 
         Text {
@@ -1283,8 +1385,8 @@ Panel {
         BorderSurface {
           Layout.fillWidth: true
           implicitHeight: Style.space(28)
-          color: cancelMouse.containsMouse ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
-          borderSpec: Border.controlSpec(cancelMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, Color.accent)
+          color: cancelMouse.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+          borderSpec: Border.controlSpec(cancelMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, Commons.Color.accent)
           radius: Style.cornerRadius
 
           Text {
@@ -1310,7 +1412,7 @@ Panel {
           Layout.fillWidth: true
           implicitHeight: Style.space(28)
           color: confirmMouse.containsMouse ? Style.selectedFillFor(root.urgent, root.urgent) : "transparent"
-          borderSpec: Border.controlSpec(confirmMouse.containsMouse ? "hover-cursor" : "normal", root.urgent, Color.accent)
+          borderSpec: Border.controlSpec(confirmMouse.containsMouse ? "hover-cursor" : "normal", root.urgent, Commons.Color.accent)
           radius: Style.cornerRadius
 
           Text {
@@ -1345,7 +1447,7 @@ Panel {
     signal clicked()
 
     foreground: root.foreground
-    fill: Style.hoverFillFor(root.foreground, Color.accent)
+    fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
     hasCursor: actionMouse.containsMouse
     implicitHeight: Style.space(48)
     opacity: enabled ? 1.0 : 0.55
@@ -1393,7 +1495,7 @@ Panel {
         implicitWidth: actionText.implicitWidth + Style.space(16)
         implicitHeight: Style.space(24)
         color: "transparent"
-        borderSpec: settingActionRow.enabled ? Border.controlSpec("normal", root.urgent, Color.accent) : Border.none()
+        borderSpec: settingActionRow.enabled ? Border.controlSpec("normal", root.urgent, Commons.Color.accent) : Border.none()
         radius: Style.cornerRadius
 
         Text {

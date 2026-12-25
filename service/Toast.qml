@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Incoming-offer banner with working Accept/Decline buttons, styled to
@@ -60,7 +61,7 @@ QtObject {
   // pending offer reappears when notifications are unsilenced).
 
   signal accepted(string id)
-  signal alwaysAccepted(string id, string fingerprint)
+  signal alwaysAccepted(string id, string fingerprint, string alias)
   signal declined(string id)
 
   // Snapshots replace the incoming object (same id) every poll; only a
@@ -168,7 +169,7 @@ QtObject {
         && stack.showBanner && !stack.appMode && !stack.silenced
         && String(stack.incoming.id) !== stack.dismissedId
         ? stack.incoming : null
-      readonly property color bodyColor: Qt.darker(Color.notifications.text, 1.15)
+      readonly property color bodyColor: Qt.darker(Commons.Color.notifications.text, 1.15)
 
       screen: modelData
       visible: !stack.showBanner || stack.silenced
@@ -196,9 +197,9 @@ QtObject {
         width: Style.space(380)
         implicitHeight: mainColumn.implicitHeight + borderTop + borderBottom
         radius: Style.cornerRadius
-        color: Color.notifications.background
+        color: Commons.Color.notifications.background
         borderSpec: Border.surfaceSpec(
-          "notifications", "border", Color.notifications.border, Math.max(1, Style.space(2)))
+          "notifications", "border", Commons.Color.notifications.border, Math.max(1, Style.space(2)))
         clip: true
 
         // Saved stage: the whole card opens the file's location, then the
@@ -239,7 +240,7 @@ QtObject {
               Text {
                 anchors.centerIn: parent
                 text: "󰒊"
-                color: Color.notifications.text
+                color: Commons.Color.notifications.text
                 font.family: Style.font.family
                 font.pixelSize: Style.font.displayLarge
                 textFormat: Text.PlainText
@@ -263,7 +264,7 @@ QtObject {
                     : ""
                 }
                 font.family: "Liberation Sans"
-                color: Color.notifications.text
+                color: Commons.Color.notifications.text
                 font.pixelSize: Style.font.title
                 font.bold: true
                 wrapMode: Text.WordWrap
@@ -316,9 +317,9 @@ QtObject {
               Layout.fillWidth: true
               implicitHeight: Style.space(32)
               color: filled
-                ? Style.selectedFillFor(tint, Color.accent)
-                : (mouse.containsMouse ? Style.hoverFillFor(tint, Color.accent) : "transparent")
-              borderSpec: Border.controlSpec(mouse.containsMouse ? "hover-cursor" : "normal", tint, Color.accent)
+                ? Style.selectedFillFor(tint, Commons.Color.accent)
+                : (mouse.containsMouse ? Style.hoverFillFor(tint, Commons.Color.accent) : "transparent")
+              borderSpec: Border.controlSpec(mouse.containsMouse ? "hover-cursor" : "normal", tint, Commons.Color.accent)
               radius: Style.cornerRadius
               opacity: enabled ? 1.0 : 0.45
 
@@ -343,7 +344,7 @@ QtObject {
 
             ToastButton {
               label: "Accept"
-              tint: Color.notifications.text
+              tint: Commons.Color.notifications.text
               filled: true
               enabled: !stack.busy
               onClicked: {
@@ -363,7 +364,7 @@ QtObject {
 
             ToastButton {
               label: "Decline"
-              tint: Color.urgent
+              tint: Commons.Color.urgent
               enabled: !stack.busy
               onClicked: {
                 if (!toast.request) return
@@ -385,15 +386,15 @@ QtObject {
             Layout.rightMargin: Style.space(12)
             Layout.bottomMargin: Style.space(10)
             implicitHeight: Style.space(28)
-            color: trustMouse.containsMouse ? Style.hoverFillFor(Color.notifications.text, Color.accent) : "transparent"
-            borderSpec: Border.controlSpec(trustMouse.containsMouse ? "hover-cursor" : "normal", Color.notifications.text, Color.accent)
+            color: trustMouse.containsMouse ? Style.hoverFillFor(Commons.Color.notifications.text, Commons.Color.accent) : "transparent"
+            borderSpec: Border.controlSpec(trustMouse.containsMouse ? "hover-cursor" : "normal", Commons.Color.notifications.text, Commons.Color.accent)
             radius: Style.cornerRadius
             opacity: !stack.busy ? 1.0 : 0.45
 
             Text {
               anchors.centerIn: parent
               text: "Always accept from this device"
-              color: Color.notifications.text
+              color: Commons.Color.notifications.text
               font.pixelSize: Style.font.caption
               font.bold: true
               textFormat: Text.PlainText
@@ -409,6 +410,7 @@ QtObject {
                 if (!toast.request || !toast.request.sender) return
                 var id = String(toast.request.id)
                 var fp = String(toast.request.sender.fingerprint || "")
+                var senderAlias = String(toast.request.sender.alias || "")
                 var files = toast.request.files instanceof Array ? toast.request.files : []
                 var first = files.length > 0 ? String(files[0].name || "") : ""
                 stack.acceptedId = id
@@ -417,7 +419,7 @@ QtObject {
                   : "Receiving " + files.length + " files…"
                 stack.stage = "accepted"
                 stack.dismissedId = id
-                stack.alwaysAccepted(id, fp)
+                stack.alwaysAccepted(id, fp, senderAlias)
               }
             }
           }
