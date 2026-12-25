@@ -21,7 +21,7 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property bool settingsOpen: false
+  property bool settingsOpen: false
   readonly property bool payloadReady: localsend && localsend.payloadKind !== ""
   readonly property int actionTileCount: localsend && String(localsend.lastDeviceAlias || "") !== "" ? 4 : 3
   readonly property var nearbyDevices: {
