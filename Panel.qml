@@ -149,6 +149,7 @@ Panel {
   }
 
   onOpenedChanged: {
+    if (localsend) localsend.panelOpen = opened
     if (opened) {
       if (localsend) localsend.queueSnapshot()
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })

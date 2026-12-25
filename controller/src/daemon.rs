@@ -741,6 +741,7 @@ impl Controller {
                 offered.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
                 let total_bytes = offered.iter().map(|file| file.size).sum();
                 let (message_preview, message_preview_truncated) = message_preview(&files);
+                let incoming_event_id = session_id.clone();
                 self.pending = Some(PendingIncoming {
                     snapshot: IncomingRequestSnapshot {
                         id: session_id,
@@ -760,6 +761,7 @@ impl Controller {
                     files,
                     decision_tx,
                 });
+                emit_daemon_event("incoming", json!({ "id": incoming_event_id }));
             }
             ServerEventV2::FileUpload {
                 session_id,

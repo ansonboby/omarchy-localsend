@@ -30,6 +30,7 @@ QtObject {
   property string stage: ""
   property string acceptedId: ""
   property string savedPath: ""
+  property bool isTextOffer: false
   property string receiveLabel: ""
   property real declinedAt: 0
   property real savedAt: 0
@@ -76,6 +77,7 @@ QtObject {
         stage = "offer"
         acceptedId = ""
         savedPath = ""
+        isTextOffer = incoming.messagePreview !== null && incoming.messagePreview !== undefined
         receiveLabel = ""
       } else if (stage === "offer") {
         // Offer vanished without a decision (expiry): hide.
@@ -105,6 +107,7 @@ QtObject {
     stage = ""
     acceptedId = ""
     savedPath = ""
+    isTextOffer = false
     receiveLabel = ""
     declinedAt = 0
     savedAt = 0
@@ -209,7 +212,7 @@ QtObject {
           enabled: stack.stage === "saved"
           cursorShape: stack.stage === "saved" ? Qt.PointingHandCursor : Qt.ArrowCursor
           onClicked: {
-            stack.openSaved()
+            if (!stack.isTextOffer && stack.savedPath !== "") stack.openSaved()
             stack.reset()
           }
         }
@@ -258,7 +261,11 @@ QtObject {
                 text: {
                   if (stack.stage === "accepted") return "✓ Accepted"
                   if (stack.stage === "declined") return "✕ Declined"
-                  if (stack.stage === "saved") return "✓ Saved to " + stack.savedFolderLabel()
+                  if (stack.stage === "saved") {
+                    return stack.isTextOffer || stack.savedPath === ""
+                      ? "✓ Copied to clipboard"
+                      : "✓ Saved to " + stack.savedFolderLabel()
+                  }
                   return toast.request
                     ? String(toast.request.sender && toast.request.sender.alias ? toast.request.sender.alias : "LocalSend")
                     : ""
@@ -279,7 +286,11 @@ QtObject {
                 text: {
                   if (stack.stage === "accepted") return stack.receiveLabel
                   if (stack.stage === "declined") return "Transfer will not be received"
-                  if (stack.stage === "saved") return "Click to show in file manager"
+                  if (stack.stage === "saved") {
+                    return stack.isTextOffer || stack.savedPath === ""
+                      ? "Ready to paste"
+                      : "Click to show in file manager"
+                  }
                   if (!toast.request) return ""
                   var files = toast.request.files instanceof Array ? toast.request.files.length : 0
                   return toast.request.messagePreview !== null && toast.request.messagePreview !== undefined
@@ -350,12 +361,16 @@ QtObject {
               onClicked: {
                 if (!toast.request) return
                 var id = String(toast.request.id)
+                var isText = toast.request.messagePreview !== null && toast.request.messagePreview !== undefined
                 var files = toast.request.files instanceof Array ? toast.request.files : []
                 var first = files.length > 0 ? String(files[0].name || "") : ""
                 stack.acceptedId = id
-                stack.receiveLabel = files.length === 1
-                  ? "Receiving " + first + "…"
-                  : "Receiving " + files.length + " files…"
+                stack.isTextOffer = isText
+                stack.receiveLabel = isText
+                  ? "Copying clipboard text…"
+                  : (files.length === 1
+                    ? "Receiving " + first + "…"
+                    : "Receiving " + files.length + " files…")
                 stack.stage = "accepted"
                 stack.dismissedId = id
                 stack.accepted(id)
@@ -411,12 +426,16 @@ QtObject {
                 var id = String(toast.request.id)
                 var fp = String(toast.request.sender.fingerprint || "")
                 var senderAlias = String(toast.request.sender.alias || "")
+                var isText = toast.request.messagePreview !== null && toast.request.messagePreview !== undefined
                 var files = toast.request.files instanceof Array ? toast.request.files : []
                 var first = files.length > 0 ? String(files[0].name || "") : ""
                 stack.acceptedId = id
-                stack.receiveLabel = files.length === 1
-                  ? "Receiving " + first + "…"
-                  : "Receiving " + files.length + " files…"
+                stack.isTextOffer = isText
+                stack.receiveLabel = isText
+                  ? "Copying clipboard text…"
+                  : (files.length === 1
+                    ? "Receiving " + first + "…"
+                    : "Receiving " + files.length + " files…")
                 stack.stage = "accepted"
                 stack.dismissedId = id
                 stack.alwaysAccepted(id, fp, senderAlias)

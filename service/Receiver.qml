@@ -44,9 +44,11 @@ Item {
   property string localAlias: ""
   property string localDestination: ""
   readonly property string settingsStatePath: home + "/.local/state/omarchy/localsend-settings.json"
+  property bool panelOpen: false
   // Transfer ids already used to update lastDevice; needed when history saving
   // is off, where the persisted history cannot dedupe re-seen transfers.
   property var _seenFinishedTransfers: ({})
+  property var _cleanedTemps: ({})
 
   // --- launch settings ------------------------------------------------------
   // Settings live inline in ~/.config/omarchy/shell.json under this plugin's
@@ -239,6 +241,10 @@ Item {
       queueSnapshot()
       return
     }
+    if (parsed && parsed.event === "incoming") {
+      if (receiverEnabled) queueSnapshot()
+      return
+    }
     if (parsed && parsed.ok === false && parsed.error) {
       lastError = concise(parsed.error.message || "LocalSend controller failed")
     }
@@ -385,6 +391,7 @@ Item {
       return
     }
     var current = Array.isArray(history) ? history.slice() : []
+    var historyDirty = false
     for (var i = 0; i < list.length; i++) {
       var transfer = list[i]
       if (!transfer || !transfer.id) continue
@@ -431,9 +438,10 @@ Item {
         }
       }
       current.unshift(entry)
+      historyDirty = true
     }
-    if (current.length > 24) current = current.slice(0, 24)
-    if (JSON.stringify(current) !== JSON.stringify(history)) {
+    if (historyDirty) {
+      if (current.length > 24) current = current.slice(0, 24)
       history = current
       persistHistory()
     }
@@ -863,7 +871,11 @@ Item {
     fileName = String(fileName)
     if (fileName.indexOf("/") !== -1) return
     if (fileName.slice(0, 5) !== "clip-") return
+    if (_cleanedTemps[fileName]) return
     if (clipboardCleanupProcess.running) return
+    var cleaned = _cleanedTemps
+    cleaned[fileName] = true
+    _cleanedTemps = cleaned
     clipboardCleanupProcess.command = ["rm", "-f", clipboardTempDir + "/" + fileName]
     clipboardCleanupProcess.running = true
   }
@@ -1053,10 +1065,11 @@ Item {
 
   Timer {
     id: pollTimer
-    // Poll fast while something is live; back off when the LAN is quiet.
+    // Poll fast while live, moderately when the panel is open with nearby
+    // devices, and back off when idle (incoming daemon event wakes instantly).
     interval: root.incoming || root.hasActiveTransfer
       ? 450
-      : (root.onlineDeviceCount > 0 ? 1500 : 6000)
+      : (root.panelOpen && root.onlineDeviceCount > 0 ? 1500 : 5000)
     repeat: true
     running: root.ready
     triggeredOnStart: true
@@ -1084,16 +1097,16 @@ Item {
 
   Timer {
     id: appWatchTimer
-    interval: 700
+    interval: 2500
     repeat: true
-    running: true
+    running: root.receiverEnabled || root.appMode
     triggeredOnStart: true
     onTriggered: appProbe.running = true
   }
 
   Process {
     id: appProbe
-    command: ["bash", "-c", "pgrep -x localsend >/dev/null 2>&1 || pgrep -x localsend_app >/dev/null 2>&1"]
+    command: ["pgrep", "-x", "localsend|localsend_app"]
     running: false
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector { waitForEnd: true }
