@@ -47,7 +47,7 @@ rm -rf ~/.local/state/omarchy/localsend-controller \
 
 - **License:** MIT (`LICENSE`), based on `cryptobredda/omarchy-localsend` (MIT).
 - **Runtime:** `omarchy-shell` / Quickshell, `bash`, `curl`, `sha256sum`, `wl-paste` (clipboard send), `omarchy-file-select` (file/folder picker), and `nautilus` (optional; falls back to `xdg-open` when clicking a saved transfer banner).
-- **Controller binary:** downloaded on first launch from this repo's attested GitHub Release (`controller-v2.0.8`) into `~/.cache/omarchy-localsend/`, verified against the size and SHA-256 pinned in `controller-release.env` before every launch.
+- **Controller binary:** downloaded on first launch from this repo's attested GitHub Release (`controller-v2.0.9`) into `~/.cache/omarchy-localsend/`, verified against the size and SHA-256 pinned in `controller-release.env` before every launch.
 
 ## Settings
 
