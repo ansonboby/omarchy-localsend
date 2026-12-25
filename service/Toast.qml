@@ -60,6 +60,7 @@ QtObject {
   // pending offer reappears when notifications are unsilenced).
 
   signal accepted(string id)
+  signal alwaysAccepted(string id, string fingerprint)
   signal declined(string id)
 
   // Snapshots replace the incoming object (same id) every poll; only a
@@ -301,7 +302,7 @@ QtObject {
             Layout.fillWidth: true
             Layout.leftMargin: Style.space(64)
             Layout.rightMargin: Style.space(12)
-            Layout.bottomMargin: Style.space(10)
+            Layout.bottomMargin: trustOfferBtn.visible ? Style.space(6) : Style.space(10)
             spacing: Style.space(8)
 
             component ToastButton: BorderSurface {
@@ -371,6 +372,52 @@ QtObject {
                 stack.dismissedId = id
                 stack.declinedAt = Date.now()
                 stack.declined(id)
+              }
+            }
+          }
+
+          BorderSurface {
+            id: trustOfferBtn
+            visible: stack.stage === "offer"
+              && !!(toast.request && toast.request.sender && toast.request.sender.fingerprint)
+            Layout.fillWidth: true
+            Layout.leftMargin: Style.space(64)
+            Layout.rightMargin: Style.space(12)
+            Layout.bottomMargin: Style.space(10)
+            implicitHeight: Style.space(28)
+            color: trustMouse.containsMouse ? Style.hoverFillFor(Color.notifications.text, Color.accent) : "transparent"
+            borderSpec: Border.controlSpec(trustMouse.containsMouse ? "hover-cursor" : "normal", Color.notifications.text, Color.accent)
+            radius: Style.cornerRadius
+            opacity: !stack.busy ? 1.0 : 0.45
+
+            Text {
+              anchors.centerIn: parent
+              text: "Always accept from this device"
+              color: Color.notifications.text
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              textFormat: Text.PlainText
+            }
+
+            MouseArea {
+              id: trustMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              enabled: !stack.busy
+              cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+              onClicked: {
+                if (!toast.request || !toast.request.sender) return
+                var id = String(toast.request.id)
+                var fp = String(toast.request.sender.fingerprint || "")
+                var files = toast.request.files instanceof Array ? toast.request.files : []
+                var first = files.length > 0 ? String(files[0].name || "") : ""
+                stack.acceptedId = id
+                stack.receiveLabel = files.length === 1
+                  ? "Receiving " + first + "…"
+                  : "Receiving " + files.length + " files…"
+                stack.stage = "accepted"
+                stack.dismissedId = id
+                stack.alwaysAccepted(id, fp)
               }
             }
           }

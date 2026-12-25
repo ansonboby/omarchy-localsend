@@ -119,6 +119,10 @@ Item {
     busy: root.busy
     formatBytes: root.formatBytes
     onAccepted: function(id) { root.acceptRequest(id) }
+    onAlwaysAccepted: function(id, fingerprint) {
+      root.setTrusted(fingerprint, true)
+      root.acceptRequest(id)
+    }
     onDeclined: function(id) { root.declineRequest(id) }
   }
 

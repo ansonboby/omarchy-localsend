@@ -1007,6 +1007,8 @@ Panel {
     id: deviceRow
 
     property var device: null
+    readonly property string fingerprint: device ? String(device.fingerprint || "") : ""
+    readonly property bool trusted: !!(fingerprint !== "" && root.localsend && root.localsend.trustedFingerprints && root.localsend.isTrusted(fingerprint))
     readonly property string alias: device ? String(device.alias || "Unknown device") : "Unknown device"
     readonly property string subtitle: {
       if (!device) return ""
@@ -1020,6 +1022,14 @@ Panel {
     foreground: root.foreground
     fill: Style.hoverFillFor(root.foreground, Color.accent)
     implicitHeight: Style.space(54)
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: root.payloadReady && root.localsend && !root.localsend.busy
+      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: if (deviceRow.device) root.localsend.sendToDevice(deviceRow.device.fingerprint)
+    }
 
     RowLayout {
       anchors.fill: parent
@@ -1060,6 +1070,17 @@ Panel {
         }
       }
 
+      PanelActionButton {
+        visible: deviceRow.fingerprint !== ""
+        iconText: deviceRow.trusted ? "󰄯" : "󰄰"
+        tooltipText: deviceRow.trusted ? "Auto-accept enabled (click to revoke)" : "Always accept from this device"
+        foreground: deviceRow.trusted ? root.foreground : root.dim
+        outlined: deviceRow.trusted
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        onClicked: if (root.localsend && deviceRow.fingerprint !== "") root.localsend.setTrusted(deviceRow.fingerprint, !deviceRow.trusted)
+      }
+
       BorderSurface {
         implicitWidth: sendLabel.implicitWidth + Style.space(16)
         implicitHeight: Style.space(28)
@@ -1078,14 +1099,6 @@ Panel {
           font.letterSpacing: 0.8
         }
       }
-    }
-
-    MouseArea {
-      anchors.fill: parent
-      hoverEnabled: true
-      enabled: root.payloadReady && root.localsend && !root.localsend.busy
-      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-      onClicked: if (deviceRow.device) root.localsend.sendToDevice(deviceRow.device.fingerprint)
     }
   }
 
