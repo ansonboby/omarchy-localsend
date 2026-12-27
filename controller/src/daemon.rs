@@ -766,9 +766,9 @@ impl Controller {
             ServerEventV2::FileUpload {
                 session_id,
                 file_id,
-                file: _,
+                file,
                 target_tx,
-            } => self.handle_file_upload(session_id, file_id, target_tx),
+            } => self.handle_file_upload(session_id, file_id, &file, target_tx),
             ServerEventV2::SessionEnd { session_id, reason } => {
                 let Some(active) = self
                     .incoming
@@ -827,6 +827,7 @@ impl Controller {
         &mut self,
         session_id: String,
         file_id: String,
+        file: &FileDto,
         target_tx: oneshot::Sender<FileUploadTarget>,
     ) {
         let Some(active) = self
@@ -839,7 +840,7 @@ impl Controller {
         if active.in_flight.contains(&file_id) {
             return;
         }
-        let Some(file) = active
+        let Some(file_record) = active
             .record
             .files
             .iter_mut()
@@ -847,9 +848,23 @@ impl Controller {
         else {
             return;
         };
-        let Some(path) = file.destination_path.as_ref().map(PathBuf::from) else {
+        let Some(path) = file_record.destination_path.as_ref().map(PathBuf::from) else {
             return;
         };
+        let expected_size = file_record.size;
+
+        // Verify the reservation is still valid: regular file, not a symlink.
+        // The writer below binds to this inode through an O_NOFOLLOW fd, so a
+        // swap in the shared destination between reservation and upload cannot
+        // redirect the write.
+        let reservation_ok = std::fs::symlink_metadata(&path)
+            .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
+            .unwrap_or(false);
+
+        let timestamps = file
+            .metadata
+            .as_ref()
+            .map(|metadata| (metadata.modified_time(), metadata.accessed_time()));
 
         let progress = active
             .progress
@@ -857,39 +872,60 @@ impl Controller {
             .or_insert_with(|| Arc::new(AtomicU64::new(0)))
             .clone();
         progress.store(0, Ordering::Relaxed);
-        file.state = TransferFileState::Transferring;
-        file.completed_bytes = 0;
-        file.error = None;
-        active.in_flight.insert(file_id.clone());
-        active.record.updated_at = now();
+
+        let mark_in_flight = reservation_ok && {
+            file_record.state = TransferFileState::Transferring;
+            file_record.completed_bytes = 0;
+            file_record.error = None;
+            active.in_flight.insert(file_id.clone());
+            active.record.updated_at = now();
+            true
+        };
+        let _ = mark_in_flight;
 
         let (progress_tx, mut progress_rx) = mpsc::channel::<u64>(16);
+        let progress_for_task = progress.clone();
         tokio::spawn(async move {
             while let Some(written) = progress_rx.recv().await {
-                progress.store(written, Ordering::Relaxed);
+                progress_for_task.store(written, Ordering::Relaxed);
             }
         });
 
+        let (binary_tx, binary_rx) = mpsc::channel::<Bytes>(16);
         let (result_tx, result_rx) = oneshot::channel::<Result<(), String>>();
         let internal = self.internal_tx.clone();
+        let session_for_task = session_id.clone();
+        let fid_for_task = file_id.clone();
+
         tokio::spawn(async move {
-            let result = match result_rx.await {
-                Ok(result) => result,
-                Err(_) => Err("Upload aborted".to_string()),
+            let result = if reservation_ok {
+                write_reserved_file(
+                    &path,
+                    expected_size,
+                    timestamps,
+                    binary_rx,
+                    Some(progress_tx),
+                )
+                .await
+            } else {
+                Err(format!(
+                    "Reserved file {} is not a regular file",
+                    path.display()
+                ))
             };
             let _ = internal
                 .send(InternalEvent::IncomingFileResult {
-                    transfer_id: session_id,
-                    file_id,
-                    result,
+                    transfer_id: session_for_task,
+                    file_id: fid_for_task,
+                    result: result.clone(),
                 })
                 .await;
+            let _ = result_tx.send(result);
         });
 
-        let _ = target_tx.send(FileUploadTarget::Path {
-            path,
-            result_tx,
-            progress_tx: Some(progress_tx),
+        let _ = target_tx.send(FileUploadTarget::Stream {
+            binary_tx,
+            result_rx,
         });
     }
 
@@ -1390,6 +1426,85 @@ impl Controller {
         self.recent.push_front(record);
         self.recent.truncate(MAX_RECENT_TRANSFERS);
     }
+}
+
+/// Writes an incoming upload into the reserved file, bound to the file
+/// descriptor we open — so a swap of the path in the shared destination
+/// between reservation and upload cannot redirect the write.
+///
+/// Timestamps are applied under `O_NOFOLLOW`, writes are chunked, the file is
+/// truncated to the written size, and the result is checked against the
+/// expected size. Progress is best-effort.
+async fn write_reserved_file(
+    path: &Path,
+    expected_size: u64,
+    timestamps: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+    mut binary_rx: mpsc::Receiver<Bytes>,
+    progress_tx: Option<mpsc::Sender<u64>>,
+) -> Result<(), String> {
+    use tokio::io::BufWriter;
+
+    let std_file = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let file = tokio::fs::File::from_std(std_file);
+    let mut writer = BufWriter::with_capacity(512 * 1024, file);
+    let mut written: u64 = 0;
+
+    while let Some(chunk) = binary_rx.recv().await {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > expected_size {
+            return Err(format!(
+                "Expected {expected_size} bytes, received at least {written}"
+            ));
+        }
+        writer
+            .write_all(&chunk)
+            .await
+            .map_err(|e| format!("Failed to write file: {e}"))?;
+        if let Some(progress_tx) = &progress_tx {
+            let _ = progress_tx.try_send(written);
+        }
+    }
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("Failed to flush file: {e}"))?;
+    let file = writer.into_inner();
+    binary_rx.close();
+
+    if written != expected_size {
+        return Err(format!(
+            "Expected {expected_size} bytes, received {written}"
+        ));
+    }
+
+    // Best-effort: the reserved file is freshly created (no pre-existing
+    // tail to truncate away), so a failure here must not fail the transfer.
+    let _ = file.set_len(written).await;
+
+    if let Some((modified, accessed)) = timestamps {
+        if modified.is_some() || accessed.is_some() {
+            let file = file.into_std().await;
+            // Best-effort: the timestamps carry sender-side metadata, and a
+            // provider that cannot apply them must not fail the transfer.
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut times = std::fs::FileTimes::new();
+                if let Some(modified) = modified {
+                    times = times.set_modified(modified);
+                }
+                if let Some(accessed) = accessed {
+                    times = times.set_accessed(accessed);
+                }
+                file.set_times(times)
+            })
+            .await;
+        }
+    }
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

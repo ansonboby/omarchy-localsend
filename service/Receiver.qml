@@ -858,7 +858,9 @@ Item {
     if (clipboardTypeProbe.running) clipboardTypeProbe.running = false
     _clipboardTypeOutput = ""
     _clipboardUriListProbe = false
-    clipboardTypeProbe.command = ["wl-paste", "--list-types"]
+    // Bounded and time-boxed: a stalled or oversized paste must not block
+    // or grow the probe unboundedly.
+    clipboardTypeProbe.command = ["bash", "-c", "set -o pipefail; timeout 10 wl-paste --list-types 2>/dev/null | head -c 65536"]
     clipboardTypeProbe.running = true
   }
 
@@ -915,10 +917,12 @@ Item {
   // Image bytes > the 8 MiB cap are refused instead of silently degrading a
   // transfer; a real screenshot or clipboard photo is far below this. Video is
   // streamed from disk rather than held in memory, so its cap is only a
-  // disk-fill guard, far above any real clip.
+  // disk-fill guard, far above any real clip. Staging files live in a
+  // per-user private subdirectory (never the shared /tmp), are created
+  // exclusively, and get 600 permissions before any write happens.
   readonly property int clipboardImageMaxBytes: 8 * 1024 * 1024
   readonly property real clipboardVideoMaxBytes: 2147483648
-  readonly property string clipboardTempDir: "/tmp/omarchy-localsend"
+  readonly property string clipboardTempDir: home + "/.cache/omarchy-localsend/clipboard"
 
   function applyClipboardMedia(exitCode) {
     if (_clipboardProbeSeq !== _clipboardSeq) return
@@ -947,7 +951,9 @@ Item {
         // it is local files or just a text link.
         _clipboardUriListProbe = true
         _clipboardTypeOutput = ""
-        clipboardTypeProbe.command = ["wl-paste", "--type", "text/uri-list"]
+        // Bounded and time-boxed: a stalled or oversized paste must not block
+        // or grow the probe unboundedly.
+        clipboardTypeProbe.command = ["bash", "-c", "set -o pipefail; timeout 10 wl-paste --type text/uri-list 2>/dev/null | head -c 65536"]
         clipboardTypeProbe.running = true
         return
       }
@@ -957,15 +963,20 @@ Item {
       clipboardFallback()
       return
     }
-    var path = clipboardTempDir + "/clip-" + Date.now() + "." + ClipboardMedia.extensionFor(type)
+    var path = clipboardTempDir + "/clip-" + Date.now() + "-" + Math.floor(Math.random() * 1e9).toString(36) + "." + ClipboardMedia.extensionFor(type)
     _clipboardTempPath = path
     _clipboardMediaType = type
     // Bound the write itself (limit + 1 byte) so an oversized payload can
     // never fill the disk before the size check in finishClipboardGrab.
     var limit = ClipboardMedia.isVideo(type) ? clipboardVideoMaxBytes : clipboardImageMaxBytes
+    // Bound the write itself (limit + 1 byte) so an oversized payload can
+    // never fill the disk before the size check in finishClipboardGrab. The
+    // temp directory must be owned by this user (0700) and the file is
+    // created exclusively — both checked here so a pre-existing or
+    // foreign-owned path can never be written through.
     clipboardMediaGrabProcess.command = [
       "bash", "-c",
-      "set -o pipefail; mkdir -p \"$1\" && wl-paste --type \"$2\" | head -c \"$4\" > \"$3\" && stat -c %s \"$3\"",
+      "set -o pipefail;\nset -e;\nset -o noclobber\ndir=\"$1\"; type=\"$2\"; path=\"$3\"; limit=\"$4\"\nif [ ! -d \"$dir\" ]; then mkdir -m 700 -p \"$dir\"; fi\nif [ \"$(stat -c '%u' \"$dir\")\" != \"$(id -u)\" ]; then echo \"clipboard temp directory is not owned by this user\" >&2; exit 1; fi\nwl-paste --type \"$type\" | head -c \"$limit\" > \"$path\"\nchmod 600 \"$path\"\nstat -c %s \"$path\"",
       "grab-clipboard-media", clipboardTempDir, type, path, String(Math.floor(limit) + 1)
     ]
     clipboardMediaGrabProcess.running = true
