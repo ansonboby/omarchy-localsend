@@ -120,6 +120,7 @@ Item {
   // Incoming-offer banner: draws its own Accept/Decline buttons (the omarchy
   // toast daemon supports no actions), replacing the system notification.
   Toast {
+    id: offerToast
     incoming: root.incoming
     transfers: root.transfers
     appMode: root.appMode
@@ -359,6 +360,10 @@ Item {
     if (id === _autoAcceptedOfferId) return
     if (!autoAcceptEnabled || !isTrusted(offer.sender.fingerprint)) return
     _autoAcceptedOfferId = id
+    // Drive the accepted → saved notification exactly like the manual Accept
+    // path, so an auto-accepted transfer still shows up as saved.
+    offerToast.autoAcceptedId = id
+    offerToast.forceAccept(id)
     acceptRequest(id)
   }
 

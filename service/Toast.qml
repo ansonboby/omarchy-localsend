@@ -25,6 +25,9 @@ QtObject {
   property var formatBytes: null
   property string dismissedId: ""
   property string _lastSeenId: ""
+  // Offer id the receiver already auto-accepted; onIncomingChanged trusts it
+  // instead of dropping back to the "offer" stage on the next binding flip.
+  property string autoAcceptedId: ""
 
   // "", "offer", "accepted", "declined", "saved"; "" = hidden
   property string stage: ""
@@ -67,18 +70,24 @@ QtObject {
 
   // Snapshots replace the incoming object (same id) every poll; only a
   // genuinely new offer id may reset the card, or a click's hide would
-  // pop back within half a second.
+  // pop back within half a second. An offer that was just auto-accepted is
+  // shown straight away as "accepted" — the accepted/saved confirmation is
+  // the whole point of the auto-accept path.
   onIncomingChanged: {
     var id = incoming && incoming.id ? String(incoming.id) : ""
     if (id !== _lastSeenId) {
       _lastSeenId = id
       if (id !== "") {
         dismissedId = ""
-        stage = "offer"
-        acceptedId = ""
-        savedPath = ""
-        isTextOffer = incoming.messagePreview !== null && incoming.messagePreview !== undefined
-        receiveLabel = ""
+        if (id === autoAcceptedId) {
+          forceAccept(id)
+        } else {
+          stage = "offer"
+          acceptedId = ""
+          savedPath = ""
+          isTextOffer = incoming.messagePreview !== null && incoming.messagePreview !== undefined
+          receiveLabel = ""
+        }
       } else if (stage === "offer") {
         // Offer vanished without a decision (expiry): hide.
         stage = ""
@@ -111,6 +120,28 @@ QtObject {
     receiveLabel = ""
     declinedAt = 0
     savedAt = 0
+  }
+
+  // Show an auto-accepted offer as an accepted/saved notification instead of
+  // leaving the offer card up (or hidden) until the daemon drops it. Called
+  // by the receiver and by onIncomingChanged when an auto-accepted id arrives.
+  function forceAccept(id) {
+    var offer = incoming
+    if (!offer || !offer.id) return
+    var offerId = String(id || offer.id || "")
+    if (offerId === "") return
+    var isText = offer.messagePreview !== null && offer.messagePreview !== undefined
+    var files = offer.files instanceof Array ? offer.files : []
+    var first = files.length > 0 ? String(files[0].name || "") : ""
+    acceptedId = offerId
+    isTextOffer = isText
+    receiveLabel = isText
+      ? "Copying clipboard text…"
+      : (files.length === 1
+        ? "Receiving " + first + "…"
+        : "Receiving " + files.length + " files…")
+    stage = "accepted"
+    dismissedId = offerId
   }
 
   // The accepted request becomes a transfer with the SAME id (see
