@@ -967,16 +967,13 @@ Item {
     _clipboardTempPath = path
     _clipboardMediaType = type
     // Bound the write itself (limit + 1 byte) so an oversized payload can
-    // never fill the disk before the size check in finishClipboardGrab.
-    var limit = ClipboardMedia.isVideo(type) ? clipboardVideoMaxBytes : clipboardImageMaxBytes
-    // Bound the write itself (limit + 1 byte) so an oversized payload can
     // never fill the disk before the size check in finishClipboardGrab. The
-    // temp directory must be owned by this user (0700) and the file is
-    // created exclusively — both checked here so a pre-existing or
-    // foreign-owned path can never be written through.
+    // temp directory must be a private (0700) non-symlink owned by this user,
+    // and umask 077 + noclobber create the file mode 0600 before any write.
+    var limit = ClipboardMedia.isVideo(type) ? clipboardVideoMaxBytes : clipboardImageMaxBytes
     clipboardMediaGrabProcess.command = [
       "bash", "-c",
-      "set -o pipefail;\nset -e;\nset -o noclobber\ndir=\"$1\"; type=\"$2\"; path=\"$3\"; limit=\"$4\"\nif [ ! -d \"$dir\" ]; then mkdir -m 700 -p \"$dir\"; fi\nif [ \"$(stat -c '%u' \"$dir\")\" != \"$(id -u)\" ]; then echo \"clipboard temp directory is not owned by this user\" >&2; exit 1; fi\nwl-paste --type \"$type\" | head -c \"$limit\" > \"$path\"\nchmod 600 \"$path\"\nstat -c %s \"$path\"",
+      "set -o pipefail;\nset -e;\nset -C\numask 077\ndir=\"$1\"; type=\"$2\"; path=\"$3\"; limit=\"$4\"\nif [ -L \"$dir\" ]; then echo \"clipboard temp directory is a symlink\" >&2; exit 1; fi\nif [ ! -d \"$dir\" ]; then mkdir -m 700 -p \"$dir\"; fi\nif [ -L \"$dir\" ] || [ \"$(stat -c '%u' \"$dir\")\" != \"$(id -u)\" ]; then echo \"clipboard temp directory is not owned by this user\" >&2; exit 1; fi\nchmod 700 \"$dir\"\ntimeout 30 wl-paste --type \"$type\" | head -c \"$limit\" > \"$path\"\nstat -c %s \"$path\"",
       "grab-clipboard-media", clipboardTempDir, type, path, String(Math.floor(limit) + 1)
     ]
     clipboardMediaGrabProcess.running = true

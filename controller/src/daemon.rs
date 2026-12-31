@@ -133,6 +133,7 @@ struct IncomingActive {
     record: TransferSnapshot,
     sender: SenderTarget,
     progress: HashMap<String, Arc<AtomicU64>>,
+    reservations: HashMap<String, fs::File>,
     in_flight: HashSet<String>,
     end: Option<IncomingEnd>,
 }
@@ -848,18 +849,13 @@ impl Controller {
         else {
             return;
         };
-        let Some(path) = file_record.destination_path.as_ref().map(PathBuf::from) else {
+        // Take the descriptor created exclusively at reservation time. The
+        // writer uses this fd, never a path reopen, so the upload stays bound
+        // to the reserved inode even if the destination path is swapped.
+        let Some(reserved_file) = active.reservations.remove(&file_id) else {
             return;
         };
         let expected_size = file_record.size;
-
-        // Verify the reservation is still valid: regular file, not a symlink.
-        // The writer below binds to this inode through an O_NOFOLLOW fd, so a
-        // swap in the shared destination between reservation and upload cannot
-        // redirect the write.
-        let reservation_ok = std::fs::symlink_metadata(&path)
-            .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
-            .unwrap_or(false);
 
         let timestamps = file
             .metadata
@@ -873,15 +869,11 @@ impl Controller {
             .clone();
         progress.store(0, Ordering::Relaxed);
 
-        let mark_in_flight = reservation_ok && {
-            file_record.state = TransferFileState::Transferring;
-            file_record.completed_bytes = 0;
-            file_record.error = None;
-            active.in_flight.insert(file_id.clone());
-            active.record.updated_at = now();
-            true
-        };
-        let _ = mark_in_flight;
+        file_record.state = TransferFileState::Transferring;
+        file_record.completed_bytes = 0;
+        file_record.error = None;
+        active.in_flight.insert(file_id.clone());
+        active.record.updated_at = now();
 
         let (progress_tx, mut progress_rx) = mpsc::channel::<u64>(16);
         let progress_for_task = progress.clone();
@@ -898,21 +890,14 @@ impl Controller {
         let fid_for_task = file_id.clone();
 
         tokio::spawn(async move {
-            let result = if reservation_ok {
-                write_reserved_file(
-                    &path,
-                    expected_size,
-                    timestamps,
-                    binary_rx,
-                    Some(progress_tx),
-                )
-                .await
-            } else {
-                Err(format!(
-                    "Reserved file {} is not a regular file",
-                    path.display()
-                ))
-            };
+            let result = write_reserved_file(
+                reserved_file,
+                expected_size,
+                timestamps,
+                binary_rx,
+                Some(progress_tx),
+            )
+            .await;
             let _ = internal
                 .send(InternalEvent::IncomingFileResult {
                     transfer_id: session_for_task,
@@ -1252,14 +1237,14 @@ impl Controller {
             .map(|(id, file)| (id.clone(), file.file_name.clone()))
             .collect();
         offered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut paths = HashMap::new();
+        let mut reservations = HashMap::new();
         for (id, name) in offered {
             match reserve_unique_destination(&self.destination, &name) {
-                Ok(path) => {
-                    paths.insert(id, path);
+                Ok(reserved) => {
+                    reservations.insert(id, reserved);
                 }
                 Err(error) => {
-                    remove_reservations(paths.into_values());
+                    remove_reservations(reservations.into_values().map(|(path, _)| path));
                     return Err(error);
                 }
             }
@@ -1273,7 +1258,7 @@ impl Controller {
             .send(PrepareUploadDecisionV2::Accept(accepted))
             .is_err()
         {
-            remove_reservations(paths.into_values());
+            remove_reservations(reservations.into_values().map(|(path, _)| path));
             return Err(ApiError::new(
                 "stale_request",
                 "Incoming request is no longer pending",
@@ -1283,15 +1268,19 @@ impl Controller {
         record.started_at = Some(now());
         record.updated_at = now();
         for file in &mut record.files {
-            file.destination_path = paths
+            file.destination_path = reservations
                 .get(&file.id)
-                .and_then(|path| path.to_str())
+                .and_then(|(path, _)| path.to_str())
                 .map(str::to_string);
         }
         self.incoming = Some(IncomingActive {
             record: record.clone(),
             sender: pending.sender,
             progress: HashMap::new(),
+            reservations: reservations
+                .into_iter()
+                .map(|(id, (_, file))| (id, file))
+                .collect(),
             in_flight: HashSet::new(),
             end: None,
         });
@@ -1428,15 +1417,14 @@ impl Controller {
     }
 }
 
-/// Writes an incoming upload into the reserved file, bound to the file
-/// descriptor we open — so a swap of the path in the shared destination
-/// between reservation and upload cannot redirect the write.
+/// Writes an incoming upload through the descriptor created at reservation
+/// time, so a swap of the path in the shared destination cannot redirect it.
 ///
-/// Timestamps are applied under `O_NOFOLLOW`, writes are chunked, the file is
-/// truncated to the written size, and the result is checked against the
+/// Timestamps are applied on the same descriptor, writes are chunked, the file
+/// is truncated to the written size, and the result is checked against the
 /// expected size. Progress is best-effort.
 async fn write_reserved_file(
-    path: &Path,
+    std_file: fs::File,
     expected_size: u64,
     timestamps: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     mut binary_rx: mpsc::Receiver<Bytes>,
@@ -1444,11 +1432,6 @@ async fn write_reserved_file(
 ) -> Result<(), String> {
     use tokio::io::BufWriter;
 
-    let std_file = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let file = tokio::fs::File::from_std(std_file);
     let mut writer = BufWriter::with_capacity(512 * 1024, file);
     let mut written: u64 = 0;

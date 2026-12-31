@@ -268,7 +268,13 @@ pub fn sanitize_relative_name(name: &str) -> ApiResult<Vec<String>> {
     Ok(components)
 }
 
-pub fn reserve_unique_destination(destination: &Path, name: &str) -> ApiResult<PathBuf> {
+/// Reserves a unique destination and returns its path together with the open
+/// descriptor. Callers write through that descriptor so the upload stays bound
+/// to the reserved inode even if the path changes later.
+pub fn reserve_unique_destination(
+    destination: &Path,
+    name: &str,
+) -> ApiResult<(PathBuf, fs::File)> {
     let components = sanitize_relative_name(name)?;
     let mut directory = destination.to_path_buf();
     for component in components.iter().take(components.len() - 1) {
@@ -292,7 +298,7 @@ pub fn reserve_unique_destination(destination: &Path, name: &str) -> ApiResult<P
             .mode(0o600)
             .open(&candidate)
         {
-            Ok(_) => return Ok(candidate),
+            Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 return Err(ApiError::new(
@@ -399,12 +405,13 @@ mod tests {
         let destination = fs::canonicalize(temp.path()).unwrap();
         fs::write(destination.join("report.txt"), b"existing").unwrap();
 
-        let first = reserve_unique_destination(&destination, "report.txt").unwrap();
-        let second = reserve_unique_destination(&destination, "report.txt").unwrap();
+        let (first, first_file) = reserve_unique_destination(&destination, "report.txt").unwrap();
+        let (second, second_file) = reserve_unique_destination(&destination, "report.txt").unwrap();
         assert_eq!(first.file_name().unwrap(), "report (1).txt");
         assert_eq!(second.file_name().unwrap(), "report (2).txt");
         assert!(first.exists());
         assert!(second.exists());
+        drop((first_file, second_file));
     }
 
     #[test]
