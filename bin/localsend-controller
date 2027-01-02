@@ -47,45 +47,58 @@ verify_controller() {
 
 install -d -m 0700 -- "$cache_dir"
 
-if ! verify_controller "$controller"; then
-  temporary="$(mktemp "$cache_dir/.controller.XXXXXX")"
-  trap 'rm -f -- "${temporary:-}"' EXIT
+local_dist="$repo_root/dist/$LOCALSEND_CONTROLLER_ASSET"
 
-  if ! curl \
-    --disable \
-    --fail \
-    --location \
-    --max-filesize "$LOCALSEND_CONTROLLER_SIZE" \
-    --proto '=https' \
-    --tlsv1.2 \
-    --retry 3 \
-    --connect-timeout 15 \
-    --max-time 300 \
-    --silent \
-    --show-error \
-    "$url" |
-    head -c "$LOCALSEND_CONTROLLER_SIZE" > "$temporary"; then
-    fail "controller download failed or exceeded the reviewed size"
+if ! verify_controller "$controller"; then
+  if [[ -z "${LOCALSEND_CONTROLLER_CACHE_DIR:-}" ]] && verify_controller "$local_dist"; then
+    temporary="$(mktemp "$cache_dir/.controller.XXXXXX")"
+    trap 'rm -f -- "${temporary:-}"' EXIT
+    cp -- "$local_dist" "$temporary"
+    verify_controller "$temporary" || fail "local controller binary does not match controller-release.env"
+    chmod 0700 -- "$temporary"
+    mv -fT -- "$temporary" "$controller"
+    trap - EXIT
+  else
+    temporary="$(mktemp "$cache_dir/.controller.XXXXXX")"
+    trap 'rm -f -- "${temporary:-}"' EXIT
+
+    if ! curl \
+      --disable \
+      --fail \
+      --location \
+      --max-filesize "$LOCALSEND_CONTROLLER_SIZE" \
+      --proto '=https' \
+      --tlsv1.2 \
+      --retry 3 \
+      --connect-timeout 15 \
+      --max-time 300 \
+      --silent \
+      --show-error \
+      "$url" |
+      head -c "$LOCALSEND_CONTROLLER_SIZE" > "$temporary"; then
+      fail "controller download failed or exceeded the reviewed size"
+    fi
+
+    verify_controller "$temporary" || fail "downloaded controller size or checksum does not match the reviewed release"
+    chmod 0700 -- "$temporary"
+    mv -fT -- "$temporary" "$controller"
+    trap - EXIT
   fi
 
-  verify_controller "$temporary" || fail "downloaded controller size or checksum does not match the reviewed release"
-  chmod 0700 -- "$temporary"
-  mv -fT -- "$temporary" "$controller"
-  trap - EXIT
+  verify_controller "$controller" || fail "cached controller checksum does not match the reviewed release"
+
+  # Prune cached binaries of other tags once the pinned one is verified.
+  # Only under the default cache layout: scripts/test-launcher points CACHE_DIR
+  # at a sandbox it must not have pruned.
+  controllers_root="$cache_home/omarchy-localsend/controllers"
+  if [[ "$cache_dir" == "$controllers_root/$LOCALSEND_CONTROLLER_TAG" ]]; then
+    for stale in "$controllers_root"/*/; do
+      [[ -d "$stale" && "$(basename -- "$stale")" != "$LOCALSEND_CONTROLLER_TAG" ]] || continue
+      rm -rf -- "$stale"
+    done
+  fi
 fi
 
-verify_controller "$controller" || fail "cached controller checksum does not match the reviewed release"
-chmod 0700 -- "$controller"
-
-# Prune cached binaries of other tags once the pinned one is verified.
-# Only under the default cache layout: scripts/test-launcher points CACHE_DIR
-# at a sandbox it must not have pruned.
-controllers_root="$cache_home/omarchy-localsend/controllers"
-if [[ "$cache_dir" == "$controllers_root/$LOCALSEND_CONTROLLER_TAG" ]]; then
-  for stale in "$controllers_root"/*/; do
-    [[ -d "$stale" && "$(basename -- "$stale")" != "$LOCALSEND_CONTROLLER_TAG" ]] || continue
-    rm -rf -- "$stale"
-  done
-fi
+[[ -x "$controller" ]] || chmod 0700 -- "$controller"
 
 exec "$controller" "$@"

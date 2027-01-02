@@ -209,9 +209,23 @@ struct GuiPreferences {
 }
 
 fn gui_alias() -> Option<String> {
-    let path =
-        home_directory()?.join(".local/share/org.localsend.localsend_app/shared_preferences.json");
-    let metadata = fs::symlink_metadata(&path).ok()?;
+    let home = home_directory()?;
+    let candidates = [
+        home.join(".local/share/org.localsend.localsend_app/shared_preferences.json"),
+        home.join(
+            ".var/app/org.localsend.localsend_app/data/org.localsend.localsend_app/shared_preferences.json",
+        ),
+    ];
+    for path in candidates {
+        if let Some(alias) = read_gui_alias_from(&path) {
+            return Some(alias);
+        }
+    }
+    None
+}
+
+fn read_gui_alias_from(path: &Path) -> Option<String> {
+    let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_PREFERENCES_BYTES {
         return None;
     }
@@ -227,4 +241,20 @@ fn home_directory() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(dirs::home_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_valid_gui_alias_and_rejects_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("shared_preferences.json");
+        fs::write(&path, r#"{"flutter.ls_alias":"Workstation"}"#).unwrap();
+        assert_eq!(read_gui_alias_from(&path).as_deref(), Some("Workstation"));
+
+        fs::write(&path, r#"{"flutter.ls_alias":"bad\nname"}"#).unwrap();
+        assert_eq!(read_gui_alias_from(&path), None);
+    }
 }

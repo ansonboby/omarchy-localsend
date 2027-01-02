@@ -17,6 +17,7 @@ Based on `cryptobredda/omarchy-localsend` (MIT), reworked under this fork's iden
 - **Persistent history** (last 24 finished transfers in `~/.local/state/omarchy/localsend-history.json`) shown as RECENT TRANSFERS (click a completed incoming entry to reveal it in the file manager), with one-click clear
 - **Synced with the LocalSend app**: device name follows the app's own (`flutter.ls_alias`) unless overridden; when the app runs, the daemon steps aside and hands it port `53317`, resuming when the app closes
 - TLS certificate pinning and a private, 0600 Unix management socket
+- **Localized UI (`en` + `pt-BR`)**: follows Omarchy's language setting (`Setup > Region > Language`) live without a shell restart via `i18n/` catalogs
 - Checksum-pinned controller binary: the launcher verifies sha256 **before every execution**
 
 ## Install
@@ -64,7 +65,7 @@ Alias and destination live inline in the plugin's `shell.json` entry (integrated
 | `alias` | *(empty)* | Name other devices see. Empty = the LocalSend app's own device name, then the hostname |
 | `destination` | *(XDG Downloads)* | Where accepted files land (`~` allowed) |
 
-Changes apply on the next receiver restart (shell restart, or disable/enable the plugin).
+Changes in `shell.json` are watched live and restart the receiver automatically when the effective alias or destination changes.
 
 ## IPC
 
@@ -93,7 +94,7 @@ Incoming files land in the chosen destination with collision-safe names; incomin
 LocalSend traffic binds UDP+TCP `53317`. This plugin syncs with your installed LocalSend app instead of fighting it:
 
 - **Name**: the daemon follows the app's own device name (its `flutter.ls_alias`) unless you set `alias` in settings.
-- **Port**: a watcher polls every 0.7 s — when the LocalSend app launches, the receiver stops itself gracefully so the app owns the port, usually before the app finishes starting; if the app still comes up offline, close and reopen it once. When the app closes, the daemon takes the port back and re-reads the app's current name.
+- **Port**: a watcher polls every 2.5 s — when the LocalSend app launches, the receiver stops itself gracefully so the app owns the port; if the app still comes up offline, close and reopen it once. When the app closes, the daemon takes the port back and re-reads the app's current name.
 - The panel shows `APP RUNNING` with a handoff note while the app owns the port; action tiles disable and history stays visible.
 
 Closing/relaunching the shell re-runs only this headless receiver.

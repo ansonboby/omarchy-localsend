@@ -31,6 +31,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -181,24 +182,33 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
         "Destination path must be absolute"
     );
 
-    // Register the shutdown channel before anything can observe this daemon:
+    // Register the SIGTERM wakeup pipe before anything can observe this daemon:
     // the launcher's pdeathsig can land a SIGTERM between spawn and ready, and
-    // late registration let the default disposition kill the process instead.
-    // tokio's signal future registers its subsystem lazily on FIRST POLL — in
-    // v2.0.6 that poll only happened after the ready announcement, so a TERM in
-    // that window still hit the inherited SIG_DFL. Register the disposition
-    // synchronously here instead; the select loop watches the flag below.
-    let shutdown_flag = Arc::new(AtomicBool::new(false));
-    {
-        let flag = Arc::clone(&shutdown_flag);
-        // Safe: only an atomic store inside the handler, which is async-signal-safe.
-        unsafe {
-            signal_hook_registry::register(libc::SIGTERM, move || {
-                flag.store(true, Ordering::SeqCst);
-            })
-        }
-        .expect("SIGTERM handler should be available on Linux");
+    // tokio's signal future only registers on first poll. Writing one byte to a
+    // non-blocking socketpair is async-signal-safe (signal-safety(7)), buffers
+    // pre-ready signals in the kernel, and avoids polling wakeups while idle.
+    let (term_read_std, term_write_std) = std::os::unix::net::UnixStream::pair()
+        .context("Could not create SIGTERM wakeup channel")?;
+    term_read_std
+        .set_nonblocking(true)
+        .context("Could not configure SIGTERM reader")?;
+    term_write_std
+        .set_nonblocking(true)
+        .context("Could not configure SIGTERM writer")?;
+    let term_write_fd = term_write_std.as_raw_fd();
+    let sigterm_id = unsafe {
+        signal_hook_registry::register(libc::SIGTERM, move || {
+            let byte = 1u8;
+            let _ = libc::write(term_write_fd, (&byte as *const u8).cast(), 1);
+        })
     }
+    .expect("SIGTERM handler should be available on Linux");
+    let sigterm_guard = SigtermGuard {
+        id: sigterm_id,
+        _writer: term_write_std,
+    };
+    let term_read =
+        UnixStream::from_std(term_read_std).context("Could not register SIGTERM reader")?;
     // SIGINT (ctrl-c) stays on the lazy tokio path: nothing sends it during the
     // pre-ready window.
     let shutdown_signal = shutdown_signal();
@@ -330,7 +340,7 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
             Some(event) = internal_rx.recv() => {
                 controller.handle_internal_event(event);
             }
-            _ = progress_tick.tick() => {
+            _ = progress_tick.tick(), if controller.has_active_transfer() => {
                 controller.sync_progress();
             }
             _ = announce_tick.tick() => {
@@ -342,11 +352,13 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
             _ = &mut shutdown_signal => {
                 stop = true;
             }
-            _ = shutdown_flag_ready(Arc::clone(&shutdown_flag)) => {
+            _ = term_read.readable() => {
                 stop = true;
             }
         }
     }
+
+    drop(sigterm_guard);
 
     controller.status = "shutting_down".to_string();
     if let Some(pending) = controller.pending.take() {
@@ -361,6 +373,13 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
             .server
             .cancel_v2_session(&incoming.record.id)
             .await;
+        for file in &incoming.record.files {
+            if file.state != TransferFileState::Completed {
+                if let Some(path) = file.destination_path.as_deref() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
         spawn_cancel_notification(
             controller.identity.clone(),
             incoming.sender,
@@ -740,7 +759,9 @@ impl Controller {
                     })
                     .collect();
                 offered.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-                let total_bytes = offered.iter().map(|file| file.size).sum();
+                let total_bytes = offered
+                    .iter()
+                    .fold(0u64, |total, file| total.saturating_add(file.size));
                 let (message_preview, message_preview_truncated) = message_preview(&files);
                 let incoming_event_id = session_id.clone();
                 self.pending = Some(PendingIncoming {
@@ -1207,6 +1228,17 @@ impl Controller {
             .and_then(|pending| embedded_message(&pending.files))
             .map(str::to_string);
         if let Some(text) = embedded_text {
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.decision_tx.is_closed())
+            {
+                self.pending = None;
+                return Err(ApiError::new(
+                    "stale_request",
+                    "Incoming request is no longer pending",
+                ));
+            }
             copy_to_clipboard(&text).await?;
             let pending = self.pending.take().expect("pending was validated");
             let mut record = transfer_from_pending(&pending, TransferState::Completed);
@@ -1339,6 +1371,10 @@ impl Controller {
             return Ok(response);
         }
         Err(ApiError::new("stale_transfer", "Transfer is not active"))
+    }
+
+    fn has_active_transfer(&self) -> bool {
+        self.incoming.is_some() || self.outgoing.is_some()
     }
 
     fn sync_progress(&mut self) {
@@ -1826,7 +1862,7 @@ fn upload_body(
                     "Selected source file changed before it could be sent",
                 ));
             }
-            let (tx, rx) = mpsc::channel(16);
+            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
             tokio::spawn(async move {
                 let mut file = tokio::fs::File::from_std(file);
                 let mut buffer = vec![0u8; 512 * 1024];
@@ -1835,30 +1871,36 @@ fn upload_body(
                         Ok(0) => break,
                         Ok(read) => {
                             if tx
-                                .send(Bytes::copy_from_slice(&buffer[..read]))
+                                .send(Ok(Bytes::copy_from_slice(&buffer[..read])))
                                 .await
                                 .is_err()
                             {
                                 break;
                             }
                         }
-                        Err(_) => break,
+                        Err(error) => {
+                            let _ = tx.send(Err(error)).await;
+                            break;
+                        }
                     }
                 }
             });
             rx
         }
         OutgoingSource::Bytes(bytes) => {
-            let (tx, rx) = mpsc::channel(1);
-            let _ = tx.try_send(Bytes::copy_from_slice(bytes.as_slice()));
+            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+            let _ = tx.try_send(Ok(Bytes::copy_from_slice(bytes.as_slice())));
             rx
         }
     };
     let mut sent = 0u64;
-    let stream = ReceiverStream::new(receiver).map(move |chunk| {
-        sent += chunk.len() as u64;
-        progress(sent);
-        Ok::<Bytes, anyhow::Error>(chunk)
+    let stream = ReceiverStream::new(receiver).map(move |chunk| match chunk {
+        Ok(chunk) => {
+            sent += chunk.len() as u64;
+            progress(sent);
+            Ok::<Bytes, anyhow::Error>(chunk)
+        }
+        Err(error) => Err(anyhow::Error::new(error)),
     });
     Ok(reqwest::Body::wrap_stream(stream))
 }
@@ -1915,6 +1957,7 @@ fn validate_incoming_offer(files: &HashMap<String, FileDto>) -> ApiResult<()> {
         ));
     }
     let mut metadata_bytes = 0usize;
+    let mut total_bytes = 0u64;
     for (id, file) in files {
         validate_file_id(id)?;
         if file.id != *id {
@@ -1923,6 +1966,9 @@ fn validate_incoming_offer(files: &HashMap<String, FileDto>) -> ApiResult<()> {
                 "Incoming file ID does not match its map key",
             ));
         }
+        total_bytes = total_bytes
+            .checked_add(file.size)
+            .ok_or_else(|| ApiError::new("invalid_offer", "Incoming transfer size overflowed"))?;
         if file.file_name.is_empty()
             || file.file_name.len() > MAX_INCOMING_NAME_BYTES
             || file.file_name.chars().any(char::is_control)
@@ -2225,10 +2271,23 @@ fn spawn_cancel_notification(identity: Arc<Identity>, sender: SenderTarget, sess
 fn prepare_destination(path: &Path) -> Result<PathBuf> {
     fs::create_dir_all(path)
         .with_context(|| format!("Could not create destination {}", path.display()))?;
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("Could not inspect destination {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Could not resolve destination {}", path.display()))?;
+    let metadata = fs::metadata(&canonical)
+        .with_context(|| format!("Could not inspect destination {}", canonical.display()))?;
     anyhow::ensure!(metadata.is_dir(), "Destination is not a directory");
-    fs::canonicalize(path).context("Could not resolve destination")
+    Ok(canonical)
+}
+
+struct SigtermGuard {
+    id: signal_hook_registry::SigId,
+    _writer: std::os::unix::net::UnixStream,
+}
+
+impl Drop for SigtermGuard {
+    fn drop(&mut self) {
+        signal_hook_registry::unregister(self.id);
+    }
 }
 
 struct SocketGuard {
@@ -2426,24 +2485,7 @@ async fn write_response(
 }
 
 async fn shutdown_signal() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler should be available on Linux");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
-    }
-}
-
-// Watches the SIGTERM flag set by the synchronous registration at daemon start.
-// The tokio signal future only registers lazily at first poll, so this watcher
-// is what makes a pre-ready SIGTERM reach the shutdown path at all.
-async fn shutdown_flag_ready(flag: Arc<AtomicBool>) {
-    loop {
-        if flag.load(Ordering::SeqCst) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn emit_daemon_event(event: &str, result: serde_json::Value) {
@@ -2512,5 +2554,51 @@ mod tests {
 
         files.get_mut("file-a").unwrap().size = 6;
         assert_eq!(embedded_message(&files), None);
+    }
+
+    #[test]
+    fn prepare_destination_allows_symlinked_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("real-downloads");
+        fs::create_dir_all(&target).unwrap();
+        let link = temp.path().join("Downloads");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let resolved = prepare_destination(&link).unwrap();
+        assert_eq!(resolved, fs::canonicalize(&target).unwrap());
+    }
+
+    #[test]
+    fn rejects_incoming_offer_whose_total_size_overflows() {
+        let files = HashMap::from([
+            (
+                "file-a".to_string(),
+                FileDto {
+                    id: "file-a".to_string(),
+                    file_name: "a.bin".to_string(),
+                    size: u64::MAX,
+                    file_type: "application/octet-stream".to_string(),
+                    sha256: None,
+                    preview: None,
+                    metadata: None,
+                },
+            ),
+            (
+                "file-b".to_string(),
+                FileDto {
+                    id: "file-b".to_string(),
+                    file_name: "b.bin".to_string(),
+                    size: 1,
+                    file_type: "application/octet-stream".to_string(),
+                    sha256: None,
+                    preview: None,
+                    metadata: None,
+                },
+            ),
+        ]);
+        assert_eq!(
+            validate_incoming_offer(&files).unwrap_err().code,
+            "invalid_offer"
+        );
     }
 }

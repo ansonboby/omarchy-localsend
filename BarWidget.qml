@@ -8,6 +8,11 @@ BarWidget {
 
   moduleName: "anson.localsend"
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   readonly property var localsend: bar && bar.shell ? bar.shell.serviceFor("anson.localsend") : null
   readonly property bool receiverEnabled: !localsend || localsend.receiverEnabled !== false
   readonly property bool appMode: !!(localsend && localsend.appMode)
@@ -29,27 +34,32 @@ BarWidget {
     }
     return count
   }
+  readonly property bool hasIncoming: !!(localsend && localsend.incoming !== null)
+  readonly property bool hasActiveTransfer: activeTransferCount > 0
   readonly property color barIconColor: bar
-    ? (localsend && localsend.incoming
+    ? (hasIncoming
         ? bar.urgent
         : (isPaused
             ? Qt.darker(bar.foreground, 2.2)
-            : (localsend && localsend.ready ? bar.foreground : Qt.darker(bar.foreground, 1.65))))
+            : (hasActiveTransfer
+                ? Commons.Color.accent
+                : (localsend && localsend.ready ? bar.foreground : Qt.darker(bar.foreground, 1.65)))))
     : Commons.Color.foreground
   readonly property string barTooltipText: {
-    if (!localsend) return "LocalSend"
-    if (appMode) return "LocalSend — App running (port handed off)"
-    if (!receiverEnabled) return "LocalSend — Paused (right-click to resume)"
-    if (localsend.incoming) return "LocalSend — Incoming transfer (click to review)"
+    if (!localsend) return strings.t("bar.tooltip.default")
+    if (appMode) return strings.t("bar.tooltip.appRunning")
+    if (!receiverEnabled) return strings.t("bar.tooltip.paused")
+    if (localsend.incoming) return strings.t("bar.tooltip.incoming")
     if (activeTransferCount > 0)
-      return "LocalSend — " + activeTransferCount + (activeTransferCount === 1 ? " transfer" : " transfers") + " active (right-click to pause)"
+      return strings.tn("bar.tooltip.activeTransfers", activeTransferCount)
+        .arg(Commons.I18n.formatNumber(activeTransferCount))
     if (localsend.ready) {
-      var suffix = onlineCount === 0
-        ? "no devices nearby"
-        : onlineCount + (onlineCount === 1 ? " device nearby" : " devices nearby")
-      return "LocalSend — Ready, " + suffix + " (right-click to pause)"
+      return onlineCount === 0
+        ? strings.t("bar.tooltip.readyNone")
+        : strings.tn("bar.tooltip.readyDevices", onlineCount)
+          .arg(Commons.I18n.formatNumber(onlineCount))
     }
-    return "LocalSend — Starting… (right-click to pause)"
+    return strings.t("bar.tooltip.starting")
   }
 
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
@@ -92,17 +102,38 @@ BarWidget {
     iconComponent: Component {
       Item {
         LocalSendIcon {
+          id: barGlyph
+          property real pulseOpacity: 1.0
           anchors.centerIn: parent
           iconSize: Style.bar.iconCanvas
           color: root.barIconColor
-          opacity: root.isPaused ? 0.52 : 1.0
+          opacity: (root.isPaused ? 0.52 : 1.0) * pulseOpacity
 
-          SequentialAnimation on opacity {
-            running: root.localsend && root.localsend.incoming !== null && !root.isPaused
+          Behavior on color { ColorAnimation { duration: Style.duration(150) } }
+          Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic } }
+
+          SequentialAnimation on pulseOpacity {
+            running: root.hasIncoming && !root.isPaused && !Style.reduceMotion
             loops: Animation.Infinite
-            NumberAnimation { to: 0.48; duration: 650; easing.type: Easing.InOutQuad }
-            NumberAnimation { to: 1.0; duration: 650; easing.type: Easing.InOutQuad }
+            onRunningChanged: if (!running) barGlyph.pulseOpacity = 1.0
+            NumberAnimation { to: 0.45; duration: Style.duration(650); easing.type: Easing.InOutQuad }
+            NumberAnimation { to: 1.0; duration: Style.duration(650); easing.type: Easing.InOutQuad }
           }
+        }
+
+        // Compact corner status dot for active transfer or pending incoming offer.
+        Rectangle {
+          visible: (root.hasIncoming || root.hasActiveTransfer) && !root.isPaused
+          width: Math.max(4, Style.space(5))
+          height: width
+          radius: width / 2
+          anchors.right: barGlyph.right
+          anchors.bottom: barGlyph.bottom
+          anchors.rightMargin: -Style.space(1)
+          anchors.bottomMargin: -Style.space(1)
+          color: root.hasIncoming ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+
+          Behavior on color { ColorAnimation { duration: Style.duration(150) } }
         }
       }
     }

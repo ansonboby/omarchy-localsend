@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons as Commons
 import "ClipboardMedia.js" as ClipboardMedia
+import "TextSafety.js" as TextSafety
 
 Item {
   id: root
@@ -9,20 +11,56 @@ Item {
   property var shell: null
   property var manifest: null
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("../i18n")
+  }
+
   readonly property string sourceDir: manifest && manifest.__sourceDir ? String(manifest.__sourceDir) : ""
   readonly property string controllerPath: sourceDir === "" ? "" : sourceDir + "/bin/localsend-controller"
 
   property bool ready: false
   property string phase: "starting"
-  property string lastError: ""
-  property string actionStatus: ""
+  property string _lastErrorKey: ""
+  property var _lastErrorArgs: []
+  property string _lastErrorRaw: ""
+  readonly property string lastError: {
+    if (_lastErrorKey !== "")
+      return applyArgs(strings.t(_lastErrorKey, _lastErrorRaw), _lastErrorArgs)
+    return _lastErrorRaw
+  }
+  property string _actionStatusKey: ""
+  property var _actionStatusArgs: []
+  readonly property string actionStatus: _actionStatusKey === ""
+    ? ""
+    : applyArgs(strings.t(_actionStatusKey), _actionStatusArgs)
+
   property var daemon: ({})
   property var devices: []
   property var incoming: null
   property var transfers: []
   property string payloadKind: ""
+  property string payloadSource: ""
   property var selectedPaths: []
-  property string payloadLabel: ""
+  property string _payloadName: ""
+  property int _payloadCount: 0
+  property real _payloadBytes: 0
+  readonly property string payloadLabel: {
+    if (payloadSource === "clipboard-text") return strings.t("payload.clipboardText")
+    if (payloadSource === "clipboard-image")
+      return strings.t("payload.clipboardImage").arg(formatBytes(_payloadBytes))
+    if (payloadSource === "clipboard-video")
+      return strings.t("payload.clipboardVideo").arg(formatBytes(_payloadBytes))
+    if (payloadSource === "folder") return strings.t("payload.folder").arg(_payloadName)
+    if (payloadSource === "files" || payloadSource === "clipboard-files") {
+      return _payloadCount === 1
+        ? _payloadName
+        : strings.tn("payload.filesSelected", _payloadCount)
+          .arg(Commons.I18n.formatNumber(_payloadCount))
+    }
+    return ""
+  }
+
   // Finished transfers mirrored from snapshots and persisted to disk, so
   // history survives daemon and shell restarts.
   property var history: []
@@ -49,6 +87,10 @@ Item {
   // is off, where the persisted history cannot dedupe re-seen transfers.
   property var _seenFinishedTransfers: ({})
   property var _cleanedTemps: ({})
+  property var _cleanupQueue: []
+  // Path of an unsent staged clipboard temp file; removed if the user clears
+  // or replaces the selection before sending.
+  property string _stagedClipboardTemp: ""
 
   // --- launch settings ------------------------------------------------------
   // Settings live inline in ~/.config/omarchy/shell.json under this plugin's
@@ -124,6 +166,7 @@ Item {
     incoming: root.incoming
     transfers: root.transfers
     appMode: root.appMode
+    receiverEnabled: root.receiverEnabled
     showBanner: root.bannerEnabled
     busy: root.busy
     formatBytes: root.formatBytes
@@ -133,6 +176,55 @@ Item {
       root.acceptRequest(id)
     }
     onDeclined: function(id) { root.declineRequest(id) }
+    onOpenPathRequested: function(path) { root.openPath(path) }
+  }
+
+  function applyArgs(template, args) {
+    return TextSafety.formatTemplate(template, args)
+  }
+
+  function setActionStatus(key, args) {
+    _actionStatusKey = String(key || "")
+    _actionStatusArgs = Array.isArray(args) ? args : []
+    if (_actionStatusKey !== "") actionStatusTimer.restart()
+  }
+
+  function clearActionStatus() {
+    _actionStatusKey = ""
+    _actionStatusArgs = []
+  }
+
+  function setErrorKey(key, args, fallbackRaw) {
+    _lastErrorKey = String(key || "")
+    _lastErrorArgs = Array.isArray(args) ? args : []
+    _lastErrorRaw = fallbackRaw ? concise(fallbackRaw) : ""
+  }
+
+  function setErrorRaw(message) {
+    _lastErrorKey = ""
+    _lastErrorArgs = []
+    _lastErrorRaw = concise(message)
+  }
+
+  function setErrorFromApi(errorObj, fallbackKey, fallbackRaw) {
+    var code = errorObj && errorObj.code ? String(errorObj.code) : ""
+    var msg = errorObj && errorObj.message ? concise(errorObj.message) : concise(fallbackRaw || "")
+    if (code !== "") {
+      var codeKey = "error.code." + code
+      if (strings.t(codeKey, "") !== "") {
+        setErrorKey(codeKey, [], msg)
+        return
+      }
+    }
+    if (msg !== "") setErrorRaw(msg)
+    else if (fallbackKey) setErrorKey(fallbackKey, [], "")
+    else clearError()
+  }
+
+  function clearError() {
+    _lastErrorKey = ""
+    _lastErrorArgs = []
+    _lastErrorRaw = ""
   }
 
   function concise(text) {
@@ -141,12 +233,7 @@ Item {
   }
 
   function safeRemote(text) {
-    return String(text || "Unknown device")
-      .replace(/[\u0000-\u001f\u007f]/g, " ")
-      .replace(/[<>&]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .substring(0, 120)
+    return TextSafety.neutralizeMarkup(text, strings.t("devices.unknown"), 120)
   }
 
   function formatBytes(value) {
@@ -159,7 +246,7 @@ Item {
       index++
     }
     var precision = index === 0 ? 0 : (bytes >= 10 ? 1 : 2)
-    return bytes.toFixed(precision) + " " + units[index]
+    return Commons.I18n.formatNumber(bytes, precision) + " " + units[index]
   }
 
   function baseName(path) {
@@ -221,7 +308,7 @@ Item {
     try {
       parsed = JSON.parse(String(line || ""))
     } catch (error) {
-      lastError = concise(line)
+      setErrorRaw(line)
       return
     }
     if (parsed && parsed.event === "ready" && parsed.ok === true) {
@@ -236,7 +323,7 @@ Item {
       }
       ready = true
       phase = "running"
-      lastError = ""
+      clearError()
       _restartAttempt = 0
       startupTimeout.stop()
       queueSnapshot()
@@ -247,15 +334,15 @@ Item {
       return
     }
     if (parsed && parsed.ok === false && parsed.error) {
-      lastError = concise(parsed.error.message || "LocalSend controller failed")
+      setErrorFromApi(parsed.error, "error.rpcFailed", "LocalSend controller failed")
     }
   }
 
-  function queueRpc(kind, args, successMessage, clearPayload) {
+  function queueRpc(kind, args, successStatusKey, clearOnSuccess, requestId) {
     if (!ready) {
       if (kind !== "snapshot") {
-        lastError = "LocalSend receiver is not ready"
-        actionStatusTimer.restart()
+        setErrorKey("error.notReady", [], "")
+        if (kind === "accept") offerToast.failAccept(requestId)
       }
       return
     }
@@ -267,8 +354,9 @@ Item {
     queue.push({
       kind: kind,
       args: args,
-      successMessage: successMessage || "",
-      clearPayload: clearPayload === true
+      successStatusKey: successStatusKey || "",
+      clearPayload: clearOnSuccess === true,
+      requestId: requestId ? String(requestId) : ""
     })
     _rpcQueue = queue
     runNextRpc()
@@ -310,25 +398,24 @@ Item {
     }
 
     if (_rpcTimedOut || !response || response.ok !== true) {
-      var message = _rpcTimedOut
-        ? "Controller request timed out"
-        : (response && response.error ? String(response.error.message || "Controller request failed") : concise(_rpcError || raw || "Controller request failed"))
       if (current.kind === "snapshot") {
         _snapshotFailures++
         if (_snapshotFailures >= 3 && daemonProcess.running) restartDaemon()
       } else {
-        lastError = concise(message)
-        actionStatus = ""
-        actionStatusTimer.restart()
+        if (current.kind === "accept") offerToast.failAccept(current.requestId)
+        if (_rpcTimedOut) setErrorKey("error.rpcTimeout", [], "")
+        else if (response && response.error) setErrorFromApi(response.error, "error.rpcFailed", "")
+        else setErrorFromApi(null, "error.rpcFailed", _rpcError || raw)
+        clearActionStatus()
       }
     } else if (current.kind === "snapshot") {
       _snapshotFailures = 0
       applySnapshot(response.result)
     } else {
-      if (current.clearPayload) clearPayload()
-      lastError = ""
-      actionStatus = current.successMessage
-      if (actionStatus !== "") actionStatusTimer.restart()
+      if (current.clearPayload) clearPayload(true)
+      clearError()
+      if (current.successStatusKey !== "") setActionStatus(current.successStatusKey, [])
+      else clearActionStatus()
       queueSnapshot()
     }
     runNextRpc()
@@ -336,16 +423,25 @@ Item {
 
   function applySnapshot(snapshot) {
     if (!snapshot || !snapshot.daemon || !(snapshot.devices instanceof Array) || !(snapshot.transfers instanceof Array)) {
-      lastError = "Controller returned an invalid snapshot"
+      setErrorKey("error.invalidSnapshot", [], "")
       return
     }
     daemon = snapshot.daemon
     devices = snapshot.devices
-    incoming = snapshot.incoming || null
+    var nextIncoming = snapshot.incoming || null
+    if (nextIncoming && nextIncoming.id && nextIncoming.sender) {
+      var nextOfferId = String(nextIncoming.id)
+      if (nextOfferId !== _autoAcceptedOfferId && autoAcceptEnabled && isTrusted(nextIncoming.sender.fingerprint)) {
+        // Set autoAcceptedId before updating incoming so Toast goes straight
+        // to the accepted stage without a 1-frame offer flicker.
+        offerToast.autoAcceptedId = nextOfferId
+      }
+    }
+    incoming = nextIncoming
     transfers = snapshot.transfers
     ready = String(snapshot.daemon.status || "") === "running"
     phase = ready ? "running" : String(snapshot.daemon.status || "unavailable")
-    if (snapshot.error && snapshot.error.message) lastError = concise(snapshot.error.message)
+    if (snapshot.error && snapshot.error.message) setErrorFromApi(snapshot.error, "", snapshot.error.message)
     syncTrustedAliasesFromSnapshot(snapshot)
     maybeAutoAccept()
     rememberFinished(snapshot.transfers)
@@ -387,7 +483,7 @@ Item {
             var peerFingerprintOff = String(transfer.peer.fingerprint || "")
             if (peerFingerprintOff !== "") {
               seenOff[seenId] = true
-              lastDevice = { fingerprint: peerFingerprintOff, alias: String(transfer.peer.alias || "") }
+              lastDevice = { fingerprint: peerFingerprintOff, alias: safeRemote(transfer.peer.alias) }
             }
           }
         }
@@ -412,6 +508,7 @@ Item {
         name: files.length === 1
           ? String(files[0].name || "item")
           : String(transfer.fileCount || files.length || 1) + " items",
+        fileCount: Number(transfer.fileCount || files.length || 1),
         peer: transfer.peer && transfer.peer.alias ? String(transfer.peer.alias) : "",
         path: (String(transfer.direction || "") === "incoming" && state === "completed" && files.length > 0)
           ? String(files[0].destinationPath || "")
@@ -439,7 +536,7 @@ Item {
           _seenFinishedTransfers = seenNow
           var peerFingerprint = String(transfer.peer.fingerprint || "")
           if (peerFingerprint !== "")
-            lastDevice = { fingerprint: peerFingerprint, alias: String(transfer.peer.alias || "") }
+            lastDevice = { fingerprint: peerFingerprint, alias: safeRemote(transfer.peer.alias) }
         }
       }
       current.unshift(entry)
@@ -660,7 +757,7 @@ Item {
   }
 
   function setLocalAlias(value) {
-    var next = String(value || "").trim()
+    var next = String(value || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 128)
     if (next === localAlias) return
     var prevSig = launchSignature()
     localAlias = next
@@ -799,7 +896,7 @@ Item {
   }
 
   function refresh() {
-    queueRpc("refresh", ["refresh"], "Searching for nearby devices", false)
+    queueRpc("refresh", ["refresh"], "status.searching", false)
   }
 
   function chooseFiles() {
@@ -814,15 +911,14 @@ Item {
     if (destChooserProcess.running) return
     _destChooserOutput = ""
     _destChooserError = ""
-    destChooserProcess.command = ["omarchy-file-select", "--title", "Choose LocalSend download folder", "--directory"]
+    destChooserProcess.command = ["omarchy-file-select", "--title", strings.t("chooser.destinationTitle"), "--directory"]
     destChooserProcess.running = true
   }
 
   function finishDestChooser(exitCode) {
     if (exitCode === 1) return
     if (exitCode !== 0) {
-      lastError = concise(_destChooserError || "Folder chooser failed")
-      actionStatusTimer.restart()
+      setErrorFromApi(null, "error.folderChooserFailed", _destChooserError)
       return
     }
     var lines = String(_destChooserOutput || destChooserStdout.text || "").replace(/\r/g, "").split("\n")
@@ -830,8 +926,7 @@ Item {
       var chosen = String(lines[i] || "").trim()
       if (chosen !== "") {
         setLocalDestination(chosen)
-        actionStatus = "Download folder updated"
-        actionStatusTimer.restart()
+        setActionStatus("status.destinationUpdated", [])
         Quickshell.execDetached(["omarchy-shell", "-q", "shell", "summon", "anson.localsend"])
         break
       }
@@ -844,8 +939,8 @@ Item {
     _chooserOutput = ""
     _chooserError = ""
     chooserProcess.command = mode === "folder"
-      ? ["omarchy-file-select", "--title", "Share a folder with LocalSend", "--directory"]
-      : ["omarchy-file-select", "--title", "Share files with LocalSend", "--multiple"]
+      ? ["omarchy-file-select", "--title", strings.t("chooser.folderTitle"), "--directory"]
+      : ["omarchy-file-select", "--title", strings.t("chooser.filesTitle"), "--multiple"]
     chooserProcess.running = true
   }
 
@@ -865,53 +960,80 @@ Item {
   }
 
   function clipboardFallback() {
+    discardStagedClipboardTemp()
     payloadKind = "clipboard"
+    payloadSource = "clipboard-text"
     selectedPaths = []
-    payloadLabel = "Clipboard text"
-    actionStatus = "Choose a nearby device"
-    actionStatusTimer.restart()
+    _payloadName = ""
+    _payloadCount = 0
+    _payloadBytes = 0
+    setActionStatus("status.chooseDevice", [])
+  }
+
+  function enqueueClipboardCleanup(fileName) {
+    fileName = String(fileName || "")
+    if (!/^clip-[0-9]+-[a-z0-9]+\.[a-z0-9-]+$/i.test(fileName)) return
+    if (_cleanedTemps[fileName]) return
+    var cleaned = _cleanedTemps
+    cleaned[fileName] = true
+    _cleanedTemps = cleaned
+    var queue = _cleanupQueue.slice()
+    queue.push(fileName)
+    _cleanupQueue = queue
+    runNextCleanup()
+  }
+
+  function runNextCleanup() {
+    if (clipboardCleanupProcess.running || _cleanupQueue.length === 0) return
+    var queue = _cleanupQueue.slice()
+    var fileName = queue.shift()
+    _cleanupQueue = queue
+    clipboardCleanupProcess.command = ["rm", "-f", "--", clipboardTempDir + "/" + fileName]
+    clipboardCleanupProcess.running = true
+  }
+
+  function discardStagedClipboardTemp() {
+    if (_stagedClipboardTemp === "") return
+    var staleName = baseName(_stagedClipboardTemp)
+    _stagedClipboardTemp = ""
+    enqueueClipboardCleanup(staleName)
   }
 
   // Our stamped outgoing temp payloads are removed as soon as the daemon
   // reports a terminal state for that transfer.
   function cleanupOutgoingClipboardTemp(fileName) {
-    fileName = String(fileName)
-    if (fileName.indexOf("/") !== -1) return
-    if (fileName.slice(0, 5) !== "clip-") return
-    if (_cleanedTemps[fileName]) return
-    if (clipboardCleanupProcess.running) return
-    var cleaned = _cleanedTemps
-    cleaned[fileName] = true
-    _cleanedTemps = cleaned
-    clipboardCleanupProcess.command = ["rm", "-f", clipboardTempDir + "/" + fileName]
-    clipboardCleanupProcess.running = true
+    enqueueClipboardCleanup(fileName)
   }
 
   function finishChooser(exitCode) {
     if (exitCode === 1) return
     if (exitCode !== 0) {
-      lastError = concise(_chooserError || "File chooser failed")
-      actionStatusTimer.restart()
+      setErrorFromApi(null, "error.fileChooserFailed", _chooserError)
       return
     }
     var lines = String(_chooserOutput || chooserStdout.text || "").replace(/\r/g, "").split("\n")
     var paths = []
     for (var i = 0; i < lines.length; i++) if (lines[i].length > 0) paths.push(lines[i])
     if (paths.length === 0) return
+    discardStagedClipboardTemp()
     payloadKind = "files"
+    payloadSource = _chooserMode === "folder" ? "folder" : "files"
     selectedPaths = paths
-    payloadLabel = _chooserMode === "folder"
-      ? "Folder: " + baseName(paths[0])
-      : (paths.length === 1 ? baseName(paths[0]) : paths.length + " files selected")
-    actionStatus = "Choose a nearby device"
-    actionStatusTimer.restart()
+    _payloadName = baseName(paths[0])
+    _payloadCount = paths.length
+    _payloadBytes = 0
+    setActionStatus("status.chooseDevice", [])
     Quickshell.execDetached(["omarchy-shell", "-q", "shell", "summon", "anson.localsend"])
   }
 
-  function clearPayload() {
+  function clearPayload(keepStagedTemp) {
+    if (keepStagedTemp !== true) discardStagedClipboardTemp()
     payloadKind = ""
+    payloadSource = ""
     selectedPaths = []
-    payloadLabel = ""
+    _payloadName = ""
+    _payloadCount = 0
+    _payloadBytes = 0
   }
 
   // Image bytes > the 8 MiB cap are refused instead of silently degrading a
@@ -934,11 +1056,14 @@ Item {
       _clipboardUriListProbe = false
       var files = ClipboardMedia.localFilesFromUriList(String(_clipboardTypeOutput || ""))
       if (files.length > 0) {
+        discardStagedClipboardTemp()
         payloadKind = "files"
+        payloadSource = "clipboard-files"
         selectedPaths = files
-        payloadLabel = files.length === 1 ? baseName(files[0]) : files.length + " files selected"
-        actionStatus = "Choose a nearby device"
-        actionStatusTimer.restart()
+        _payloadName = baseName(files[0])
+        _payloadCount = files.length
+        _payloadBytes = 0
+        setActionStatus("status.chooseDevice", [])
         return
       }
       clipboardFallback()
@@ -980,42 +1105,56 @@ Item {
   }
 
   function finishClipboardGrab(exitCode) {
-    if (_clipboardProbeSeq !== _clipboardSeq) return
+    if (_clipboardProbeSeq !== _clipboardSeq) {
+      enqueueClipboardCleanup(baseName(_clipboardTempPath))
+      return
+    }
     var size = parseInt(String(clipboardGrabStdout.text || ""), 10)
     if (exitCode !== 0 || !isFinite(size)) {
+      enqueueClipboardCleanup(baseName(_clipboardTempPath))
       clipboardFallback()
       return
     }
     var video = ClipboardMedia.isVideo(_clipboardMediaType)
     var limit = video ? clipboardVideoMaxBytes : clipboardImageMaxBytes
     if (size > limit) {
-      clipboardCleanupProcess.command = ["rm", "-f", _clipboardTempPath]
-      clipboardCleanupProcess.running = true
-      lastError = "Clipboard " + (video ? "video" : "image") + " is " + formatBytes(size) + " — over the " + formatBytes(limit) + " limit"
-      actionStatus = ""
-      actionStatusTimer.restart()
+      enqueueClipboardCleanup(baseName(_clipboardTempPath))
+      setErrorKey(
+        video ? "error.clipboardVideoTooLarge" : "error.clipboardImageTooLarge",
+        [formatBytes(size), formatBytes(limit)],
+        ""
+      )
+      clearActionStatus()
       return
     }
+    discardStagedClipboardTemp()
+    _stagedClipboardTemp = _clipboardTempPath
     payloadKind = "files"
+    payloadSource = video ? "clipboard-video" : "clipboard-image"
     selectedPaths = [_clipboardTempPath]
-    payloadLabel = (video ? "Clipboard video (" : "Clipboard image (") + formatBytes(size) + ")"
-    actionStatus = "Choose a nearby device"
-    actionStatusTimer.restart()
+    _payloadName = baseName(_clipboardTempPath)
+    _payloadCount = 1
+    _payloadBytes = size
+    setActionStatus("status.chooseDevice", [])
   }
 
   function sendToDevice(fingerprint) {
     var device = String(fingerprint || "")
     if (device === "" || payloadKind === "") return
     if (payloadKind === "clipboard") {
-      queueRpc("send", ["send-clipboard", "--device", device], "Sending clipboard", true)
+      queueRpc("send", ["send-clipboard", "--device", device], "status.sendingClipboard", true)
       return
     }
+    // Hand ownership of any staged clipboard temp file to the daemon transfer
+    // lifecycle (cleaned up once the transfer reaches a terminal state).
+    if (_stagedClipboardTemp !== "" && selectedPaths.indexOf(_stagedClipboardTemp) !== -1)
+      _stagedClipboardTemp = ""
     var args = ["send-files", "--device", device]
     for (var i = 0; i < selectedPaths.length; i++) args.push("--path", String(selectedPaths[i]))
-    queueRpc("send", args, "Transfer requested", true)
+    queueRpc("send", args, "status.transferRequested", true)
   }
 
-  function sendClipboardToLastDevice() {
+  function sendToLastDevice() {
     if (!lastDevice || String(lastDevice.fingerprint || "") === "") return
     if (payloadKind === "") {
       chooseClipboard()
@@ -1025,23 +1164,39 @@ Item {
   }
 
   function acceptRequest(id) {
-    queueRpc("accept", ["accept", "--request", String(id || "")], "Transfer accepted", false)
+    var requestId = String(id || "")
+    queueRpc("accept", ["accept", "--request", requestId], "status.transferAccepted", false, requestId)
   }
 
   function declineRequest(id) {
-    queueRpc("decline", ["decline", "--request", String(id || "")], "Transfer declined", false)
+    queueRpc("decline", ["decline", "--request", String(id || "")], "status.transferDeclined", false)
   }
 
   function cancelTransfer(id) {
-    queueRpc("cancel", ["cancel", "--transfer", String(id || "")], "Cancelling transfer", false)
+    queueRpc("cancel", ["cancel", "--transfer", String(id || "")], "status.cancellingTransfer", false)
   }
 
   onControllerPathChanged: if (controllerPath !== "") launchTimer.restart()
+
+  Component.onCompleted: {
+    // Prune orphaned clipboard temp files left behind by a previous shell crash.
+    Quickshell.execDetached([
+      "bash", "-c",
+      "dir=\"$1\"; [ -d \"$dir\" ] && [ ! -L \"$dir\" ] && [ \"$(stat -c '%u' \"$dir\")\" = \"$(id -u)\" ] && find \"$dir\" -maxdepth 1 -type f -name 'clip-*' -delete",
+      "prune-stale-clipboard-temps", clipboardTempDir
+    ])
+  }
 
   Component.onDestruction: {
     _intentionalStop = true
     restartTimer.stop()
     appWatchTimer.stop()
+    if (_stagedClipboardTemp !== "") {
+      var staleName = baseName(_stagedClipboardTemp)
+      _stagedClipboardTemp = ""
+      if (/^clip-[0-9]+-[a-z0-9]+\.[a-z0-9-]+$/i.test(staleName))
+        Quickshell.execDetached(["rm", "-f", "--", clipboardTempDir + "/" + staleName])
+    }
     if (rpcProcess.running) rpcProcess.running = false
     if (chooserProcess.running) chooserProcess.running = false
     if (destChooserProcess.running) destChooserProcess.running = false
@@ -1070,7 +1225,7 @@ Item {
     repeat: false
     onTriggered: {
       if (!root.ready && daemonProcess.running) {
-        root.lastError = "LocalSend receiver did not become ready"
+        root.setErrorKey("error.startupTimeout", [], "")
         daemonProcess.running = false
       }
     }
@@ -1082,7 +1237,7 @@ Item {
     // devices, and back off when idle (incoming daemon event wakes instantly).
     interval: root.incoming || root.hasActiveTransfer
       ? 450
-      : (root.panelOpen && root.onlineDeviceCount > 0 ? 1500 : 5000)
+      : (root.panelOpen ? (root.onlineDeviceCount > 0 ? 1500 : 5000) : 15000)
     repeat: true
     running: root.ready
     triggeredOnStart: true
@@ -1105,7 +1260,7 @@ Item {
     id: actionStatusTimer
     interval: 3000
     repeat: false
-    onTriggered: root.actionStatus = ""
+    onTriggered: root.clearActionStatus()
   }
 
   Timer {
@@ -1149,7 +1304,7 @@ Item {
     stderr: SplitParser {
       onRead: function(line) {
         var value = root.concise(line)
-        if (value !== "" && !root.ready) root.lastError = value
+        if (value !== "" && !root.ready) root.setErrorRaw(value)
       }
     }
     onStarted: {
@@ -1166,6 +1321,7 @@ Item {
       root.transfers = []
       root._rpcQueue = []
       root._snapshotQueued = false
+      if (offerToast.stage === "accepted") offerToast.reset()
       if (root._intentionalStop) {
         if (root.appMode) root.phase = "app-running"
         return
@@ -1214,7 +1370,10 @@ Item {
     watchChanges: false
     printErrors: false
     onLoaded: root.loadHistory(text())
-    onLoadFailed: root.history = []
+    onLoadFailed: {
+      root.history = []
+      Quickshell.execDetached(["mkdir", "-p", root.home + "/.local/state/omarchy"])
+    }
   }
 
   FileView {
@@ -1307,12 +1466,12 @@ Item {
     onExited: function(exitCode) { root.finishClipboardGrab(exitCode) }
   }
 
-  // Fire-and-forget remover for the temp clip-* file once its transfer ends
-  // (name is ours; the guard in cleanupClipboardTemp refuses anything with a
-  // path separator so a foreign name cannot escape the temp directory).
+  // Queued remover for temp clip-* files (validated against strict filename
+  // pattern so a foreign name cannot escape the temp directory).
   Process {
     id: clipboardCleanupProcess
     command: []
     running: false
+    onExited: root.runNextCleanup()
   }
 }
