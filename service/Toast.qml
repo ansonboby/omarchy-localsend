@@ -42,8 +42,7 @@ QtObject {
   property bool outgoingDone: false
   property string outgoingLabel: ""
 
-  Timer {
-    id: outgoingHideTimer
+  property Timer outgoingHideTimer: Timer {
     interval: 5000
     onTriggered: {
       stack.outgoingDone = false
