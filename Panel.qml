@@ -98,11 +98,29 @@ Panel {
     return count + (count === 1 ? " item" : " items")
   }
 
+  function formatEta(seconds) {
+    if (!isFinite(seconds) || seconds < 1) return ""
+    var total = Math.ceil(seconds)
+    return total >= 60
+      ? Math.floor(total / 60) + "m " + (total % 60) + "s left"
+      : total + "s left"
+  }
+
   function transferMeta(transfer) {
     if (!transfer) return ""
     var direction = String(transfer.direction || "") === "incoming" ? "FROM " : "TO "
     var alias = transfer.peer ? String(transfer.peer.alias || "Unknown device") : "Unknown device"
-    return direction + alias + "  /  " + (localsend ? localsend.formatBytes(transfer.totalBytes) : "")
+    var meta = direction + alias + "  /  " + (localsend ? localsend.formatBytes(transfer.totalBytes) : "")
+    if (localsend && transfer.id && localsend.transferRates) {
+      var rate = localsend.transferRates[String(transfer.id)]
+      if (rate) {
+        var bits = [localsend.formatBytes(rate.speed) + "/s"]
+        var eta = formatEta(rate.eta)
+        if (eta !== "") bits.push(eta)
+        meta += "  /  " + bits.join("  ·  ")
+      }
+    }
+    return meta
   }
 
   function transferProgress(transfer) {

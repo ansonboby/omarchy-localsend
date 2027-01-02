@@ -49,6 +49,13 @@ Item {
   // is off, where the persisted history cannot dedupe re-seen transfers.
   property var _seenFinishedTransfers: ({})
   property var _cleanedTemps: ({})
+  // Live speed/ETA samples between snapshots, keyed by transfer id.
+  property var _transferSamples: ({})
+  property var transferRates: ({})
+  // Outgoing completion toast dedupe, primed on the first snapshot so old
+  // transfers do not fire a toast after a shell restart.
+  property bool _outgoingDonePrimed: false
+  property var _seenOutgoingDone: ({})
 
   // --- launch settings ------------------------------------------------------
   // Settings live inline in ~/.config/omarchy/shell.json under this plugin's
@@ -348,7 +355,63 @@ Item {
     if (snapshot.error && snapshot.error.message) lastError = concise(snapshot.error.message)
     syncTrustedAliasesFromSnapshot(snapshot)
     maybeAutoAccept()
+    sampleTransferRates(snapshot.transfers)
+    notifyOutgoingDone(snapshot.transfers)
     rememberFinished(snapshot.transfers)
+  }
+
+  function sampleTransferRates(list) {
+    var now = Date.now()
+    var samples = {}
+    var rates = {}
+    for (var i = 0; i < list.length; i++) {
+      var transfer = list[i]
+      if (!transfer || !transfer.id || String(transfer.state || "") !== "transferring") continue
+      var id = String(transfer.id)
+      var bytes = Number(transfer.completedBytes || 0)
+      var prev = _transferSamples[id]
+      if (prev && now > prev.at) {
+        var speed = Math.max(0, (bytes - prev.bytes) / ((now - prev.at) / 1000))
+        var total = Number(transfer.totalBytes || 0)
+        rates[id] = {
+          speed: speed,
+          eta: speed > 0 && total > bytes ? (total - bytes) / speed : -1
+        }
+      }
+      samples[id] = { at: now, bytes: bytes }
+    }
+    _transferSamples = samples
+    transferRates = rates
+  }
+
+  function notifyOutgoingDone(list) {
+    var seen = _seenOutgoingDone
+    if (!_outgoingDonePrimed) {
+      _outgoingDonePrimed = true
+      for (var i = 0; i < list.length; i++) {
+        var old = list[i]
+        if (old && old.id && String(old.state || "") === "completed" && String(old.direction || "") === "outgoing")
+          seen[String(old.id)] = true
+      }
+      _seenOutgoingDone = seen
+      return
+    }
+    for (var j = 0; j < list.length; j++) {
+      var transfer = list[j]
+      if (!transfer || !transfer.id) continue
+      var state = String(transfer.state || "")
+      if (state !== "completed" || String(transfer.direction || "") !== "outgoing") continue
+      var id = String(transfer.id)
+      if (seen[id]) continue
+      seen[id] = true
+      var files = transfer.files instanceof Array ? transfer.files : []
+      var title = files.length === 1
+        ? String(files[0].name || "1 item")
+        : String(transfer.fileCount || files.length || 1) + " items"
+      var peer = transfer.peer && transfer.peer.alias ? String(transfer.peer.alias) : ""
+      offerToast.showOutgoingDone(title + (peer !== "" ? " to " + peer : ""))
+    }
+    _seenOutgoingDone = seen
   }
 
   function maybeAutoAccept() {

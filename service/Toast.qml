@@ -37,6 +37,26 @@ QtObject {
   property string receiveLabel: ""
   property real declinedAt: 0
   property real savedAt: 0
+  // Brief outgoing-completion confirmation, shown only when no incoming
+  // card is active. Independent of snapshot cadence via its own Timer.
+  property bool outgoingDone: false
+  property string outgoingLabel: ""
+
+  Timer {
+    id: outgoingHideTimer
+    interval: 5000
+    onTriggered: {
+      stack.outgoingDone = false
+      stack.outgoingLabel = ""
+    }
+  }
+
+  function showOutgoingDone(label) {
+    if (stack.stage !== "") return
+    stack.outgoingLabel = String(label || "")
+    stack.outgoingDone = true
+    outgoingHideTimer.restart()
+  }
 
   // Omarchy's notification service writes its DND flag here on every toggle
   // (bar moon, SUPER+CTRL+comma). Watching the file keeps the card in step
@@ -120,6 +140,8 @@ QtObject {
     receiveLabel = ""
     declinedAt = 0
     savedAt = 0
+    outgoingDone = false
+    outgoingLabel = ""
   }
 
   // Show an auto-accepted offer as an accepted/saved notification instead of
@@ -208,7 +230,7 @@ QtObject {
       screen: modelData
       visible: !stack.showBanner || stack.silenced
         ? false
-        : (stack.stage === "offer" ? request !== null : stack.stage !== "")
+        : (stack.stage === "offer" ? request !== null : stack.stage !== "" || stack.outgoingDone)
 
       WlrLayershell.namespace: "omarchy-localsend-toast"
       WlrLayershell.layer: WlrLayer.Overlay
@@ -237,13 +259,13 @@ QtObject {
         clip: true
 
         // Saved stage: the whole card opens the file's location, then the
-        // card goes away — its job is done.
+        // card goes away — its job is done. Outgoing confirmation dismisses.
         MouseArea {
           anchors.fill: parent
-          enabled: stack.stage === "saved"
-          cursorShape: stack.stage === "saved" ? Qt.PointingHandCursor : Qt.ArrowCursor
+          enabled: stack.stage === "saved" || stack.outgoingDone
+          cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
           onClicked: {
-            if (!stack.isTextOffer && stack.savedPath !== "") stack.openSaved()
+            if (stack.stage === "saved" && !stack.isTextOffer && stack.savedPath !== "") stack.openSaved()
             stack.reset()
           }
         }
@@ -290,6 +312,7 @@ QtObject {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: {
+                  if (stack.outgoingDone && stack.stage === "") return "✓ Sent"
                   if (stack.stage === "accepted") return "✓ Accepted"
                   if (stack.stage === "declined") return "✕ Declined"
                   if (stack.stage === "saved") {
@@ -315,6 +338,7 @@ QtObject {
                 Layout.fillWidth: true
                 Layout.topMargin: Style.space(2)
                 text: {
+                  if (stack.outgoingDone && stack.stage === "") return stack.outgoingLabel
                   if (stack.stage === "accepted") return stack.receiveLabel
                   if (stack.stage === "declined") return "Transfer will not be received"
                   if (stack.stage === "saved") {
